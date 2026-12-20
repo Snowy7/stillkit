@@ -1204,7 +1204,10 @@ impl<C: Clone> Menu<C> {
         });
         self.redraw_checked(ui, self.panels.len() - 1)?;
         let p = self.panels.last_mut().unwrap();
-        if crate::glass::synchronous() {
+        // A synchronous backdrop skips capture latency. Still honor motion a
+        // caller explicitly requested for this menu, including on pooled windows.
+        let native = crate::glass::synchronous();
+        if native && self.presentation.is_none() {
             p.surface.set_alpha(255)?;
             return Ok(());
         }
@@ -1221,12 +1224,13 @@ impl<C: Clone> Menu<C> {
                     )
                     .ok();
                 }
-                let delay = if self.tokens.glass.is_some() {
+                let delay = if !native && self.tokens.glass.is_some() {
                     GLASS_DELAY
                 } else {
                     std::time::Duration::ZERO
                 };
-                p.configured_motion = Some(configured.timing.start(0.0, 1.0, p.opened + delay));
+                let start = if native { std::time::Instant::now() } else { p.opened + delay };
+                p.configured_motion = Some(configured.timing.start(0.0, 1.0, start));
                 p.frames = Some(p.surface.animation_frames(
                     delay + configured.timing.duration + std::time::Duration::from_millis(50),
                 ));
@@ -1335,6 +1339,51 @@ impl<C: Clone> Menu<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn an_explicit_fade_restarts_on_a_reused_native_popup() {
+        use crate::glass::{Backdrop, GlassMaterial, Shape};
+        use windows::Win32::Foundation::HWND;
+
+        struct Native;
+        impl Backdrop for Native {
+            fn available(&self) -> bool {
+                true
+            }
+            fn synchronous(&self) -> bool {
+                true
+            }
+            fn open(&self, _: HWND, _: Shape, _: f32, _: &GlassMaterial) -> bool {
+                false
+            }
+            fn place(&self, _: HWND, _: Shape, _: f32) {}
+            fn material(&self, _: HWND, _: &GlassMaterial) {}
+            fn close(&self, _: HWND) {}
+        }
+
+        crate::glass::install(std::rc::Rc::new(Native));
+        let mut ui = Ui::new().unwrap();
+        let mut menu = Menu::new("Test").unwrap();
+        let fade = MenuMotion {
+            style: crate::reveal::Reveal::Fade,
+            timing: crate::transition::Timing::new(
+                true,
+                130.0,
+                crate::transition::Easing::Bezier([0.0, 0.0, 1.0, 1.0]),
+            ),
+        };
+        menu.set_presentation(Tokens::default(), fade);
+        menu.open_motion = Some(fade);
+        // Stop before show/focus. The panel is pooled between the two opens.
+        for name in ["First", "Second"] {
+            menu.push_panel(&mut ui, vec![Entry::action(name, 1)], None, 1.0, |_| (0, 0))
+                .unwrap();
+            let p = &menu.panels[0];
+            assert!(p.configured_motion.is_some() && p.frames.is_some());
+            menu.close();
+        }
+    }
 
     #[test]
     fn section_headers_are_muted_labels_without_pointer_or_keyboard_targets() {
