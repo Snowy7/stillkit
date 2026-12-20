@@ -659,7 +659,7 @@ impl Theme {
     }
     pub(super) fn recompute(&mut self) {
         self.mixed = true;
-        self.radius.card = Radii::concentric(self.radius.surface, self.metrics.pad, self.card_min);
+        self.update_card_radius();
         self.color = self.palettes[usize::from(self.dark())];
         self.monochrome = self.color.monochrome;
         (self.color.surface, self.glass) = self.material.resolve(self.color.surface);

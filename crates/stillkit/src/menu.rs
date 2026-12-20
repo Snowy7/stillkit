@@ -380,6 +380,17 @@ pub fn view_animated<C>(
     tokens: &Tokens,
     motion: Option<&crate::interact::motion::InteractionMotion>,
 ) -> DisplayList {
+    panel_view(items, layout, hover, tokens, motion, None)
+}
+
+fn panel_view<C>(
+    items: &[Entry<C>],
+    layout: &Layout,
+    hover: Option<usize>,
+    tokens: &Tokens,
+    motion: Option<&crate::interact::motion::InteractionMotion>,
+    mut text: Option<&mut Text>,
+) -> DisplayList {
     let s = layout.scale;
     let m: MenuMetrics = tokens.menu.scaled(s);
     let c = &tokens.colors;
@@ -441,7 +452,13 @@ pub fn view_animated<C>(
         if let Entry::Header(label)=item {
             // Section headings read like Windows 11 jump lists: semibold secondary ink, not disabled ink.
             let mut style=label_style.clone();style.size*=0.86;style.weight=600;
-            ops.push(Op::Text {rect:Rect::new(body.left+m.pad+8.0*s,top+(row.height-row.label.1*0.86)/2.0,(body.width()-2.0*m.pad-16.0*s).max(1.0),row.label.1),text:label.as_str().into(),style,color:c.text.with_alpha(c.text.a*0.72)});
+            let width = (layout.width - 2.0 * m.pad - 16.0 * s).max(1.0);
+            ops.push(Op::Text {
+                rect: Rect::new(body.left + m.pad + 8.0 * s, top + (row.height - row.label.1 * 0.86) / 2.0, width, row.label.1),
+                text: text.as_deref_mut().map_or_else(|| label.as_str().into(), |t| t.fit(label, &style, width)),
+                style,
+                color: c.text.with_alpha(c.text.a * 0.72),
+            });
             continue;
         }
         let selectable = item.selectable();
@@ -530,14 +547,23 @@ pub fn view_animated<C>(
             None if checked == Some(true) => ops.push(glyph(lead_x, icons::CHECK, layout.check)),
             None => {}
         }
+        // Fit only constrained labels. Reconstructing a measured width from
+        // rect.right - rect.left can lose a fraction of a pixel and truncate
+        // even "Cut". A glyph's ink box must never be fitted as a label.
+        let available = (layout.width - 2.0 * m.pad - m.gutter - m.gap - m.arrow).max(1.0);
+        let label = if row.label.0 > available + 0.01 && let Some(t) = text.as_deref_mut() {
+            t.fit(item.label(), &label_style, available)
+        } else {
+            item.label().into()
+        };
         ops.push(Op::Text {
             rect: Rect::new(
                 body.left + m.pad + m.gutter,
                 center_y - row.label.1 / 2.0,
-                row.label.0.min((body.width()-2.0*m.pad-m.gutter-m.gap-m.arrow).max(1.0)),
+                row.label.0.min(available),
                 row.label.1,
             ),
-            text: item.label().into(),
+            text: label,
             style: label_style.clone(),
             color: ink,
         });
@@ -1276,16 +1302,14 @@ impl<C: Clone> Menu<C> {
         }
         let edge = margin(&self.tokens, p.layout.scale) as i32;
         let (w, h) = p.layout.size();
-        let mut list = view_animated(
+        let list = panel_view(
             &p.items,
             &p.layout,
             p.hover,
             &self.tokens,
             p.interaction.as_ref(),
+            Some(&mut ui.text),
         );
-        for op in &mut list.ops {
-            if let Op::Text {rect,text,style,..}=op { *text=ui.text.fit(text,style,rect.width()); }
-        }
         let at = (p.origin.0 - edge, p.origin.1 - edge);
         let size = ((w + 2 * edge) as u32, (h + 2 * edge) as u32);
         p.surface.set_glass_style(self.tokens.glass_style);
@@ -1475,6 +1499,37 @@ mod tests {
             },
             Entry::action("Show more options", 4),
         ]
+    }
+
+    #[test]
+    fn fractional_menu_metrics_keep_labels_and_glyphs_and_fit_only_real_overflow() {
+        let mut ui = Ui::new().unwrap();
+        let mut tokens = Tokens::default();
+        tokens.font.size *= 1.05;
+        let items = [
+            Entry::action("Open", 0).with_icon(MenuIcon::Glyph(icons::CHECK)),
+            Entry::action("Cut", 1),
+            Entry::action("Copy", 2),
+            Entry::action("Refresh", 3),
+            Entry::action("Move to Recycle Bin and keep a backup copy", 4),
+        ];
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let mut layout = layout(&items, &tokens, scale, &mut ui.text);
+            for constrained in [false, true] {
+                if constrained {
+                    layout.width = 170.0 * scale;
+                }
+                let list = panel_view(&items, &layout, None, &tokens, None, Some(&mut ui.text));
+                let labels: Vec<_> = list.ops.iter().filter_map(|op| match op {
+                    Op::Text { text, .. } => Some(text.as_ref()),
+                    _ => None,
+                }).collect();
+                assert_eq!(labels[0], icons::CHECK.to_string());
+                assert_eq!(labels[1..5], ["Open", "Cut", "Copy", "Refresh"]);
+                assert_eq!(labels[5].ends_with('…'), constrained);
+                assert_eq!(list.hits[4].label.as_ref(), items[4].label());
+            }
+        }
     }
 
     #[test]

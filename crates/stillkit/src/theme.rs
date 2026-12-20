@@ -438,10 +438,16 @@ pub const SYSTEM_BLUE: Rgba = Rgba::new(0.0, 136.0 / 255.0, 1.0, 1.0);
 impl Theme {
     /// A surface override and its concentric cards, without changing the style's defaults.
     pub fn with_surface_radius(mut self, radius: f32) -> Self {
-        self.radius.surface = radius;
-        self.card_min = 0.0;
-        self.radius.card = (radius - self.metrics.pad).max(0.0);
+        self.radius.surface = radius.max(0.0);
+        self.update_card_radius();
         self
+    }
+
+    fn update_card_radius(&mut self) {
+        // A small rounded panel still has rounded cards. Only an explicitly
+        // square surface should flatten a theme's nonzero minimum radius.
+        let outer = self.radius.surface;
+        self.radius.card = Radii::concentric(outer, self.metrics.pad, self.card_min.min(outer));
     }
 
     /// Compatibility adapter; prefer [`Theme::liquid`] and the part builders.
@@ -914,6 +920,17 @@ mod tests {
                 assert!(on >= 3.0, "{style:?} {scheme:?} on accent {on:.2}");
             }
         }
+    }
+
+    #[test]
+    fn surface_overrides_preserve_the_card_minimum_across_shape_changes() {
+        let liquid = Theme::liquid(Scheme::Dark, SYSTEM_BLUE);
+        let small = liquid.clone().with_surface_radius(8.0);
+        assert_eq!(small.radius.card, 8.0);
+        let square = small.with_surface_radius(0.0);
+        assert_eq!(square.radius.card, 0.0);
+        let restored = square.with_surface_radius(liquid.radius.surface);
+        assert_eq!(restored.radius.card, liquid.radius.card);
     }
 
     #[test]

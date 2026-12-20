@@ -7,6 +7,7 @@ use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     UI::{
+        HiDpi::GetDpiForWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -93,7 +94,8 @@ impl LayeredApp {
         })
     }
 
-    /// Sets enabled.
+    /// Enable before computing layout. The layered client includes the restored
+    /// window's resize frame, which Windows normally leaves outside the client.
     pub fn set_enabled(&mut self, enabled: bool) {
         if self.enabled == enabled {
             return;
@@ -244,6 +246,26 @@ impl Drop for LayeredApp {
     }
 }
 
+fn resize_edge(window: RECT, x: i32, y: i32, dpi: u32) -> Option<u32> {
+    let edge = (5 * dpi.max(96) as i32 + 48) / 96;
+    let corner = 3 * edge;
+    let (l, r) = (x - window.left, window.right - 1 - x);
+    let (t, b) = (y - window.top, window.bottom - 1 - y);
+    if l.min(r).min(t).min(b) < 0 || l.min(r).min(t).min(b) >= edge {
+        return None;
+    }
+    Some(match (l < corner, r < corner, t < corner, b < corner) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        _ if l < edge => HTLEFT,
+        _ if r < edge => HTRIGHT,
+        _ if t < edge => HTTOP,
+        _ => HTBOTTOM,
+    })
+}
+
 unsafe extern "system" fn paint(
     hwnd: HWND,
     msg: u32,
@@ -252,15 +274,33 @@ unsafe extern "system" fn paint(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    // SAFETY: the subclass receives its own live HWND; querying its extended style is read-only.
-    if msg == WM_PAINT
-        // SAFETY: the subclass receives its live HWND; querying extended style does not retain pointers.
+    if matches!(msg, WM_PAINT | WM_NCCALCSIZE | WM_NCHITTEST)
+        // SAFETY: these queries use the live HWND passed to this subclass.
         && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as isize != 0
     {
-        // UpdateLayeredWindow owns the shown bitmap; do not let opaque GDI paint cover it.
-        // SAFETY: validates this live window's update region without drawing through GDI.
-        let _ = unsafe { ValidateRect(Some(hwnd), None) };
-        return LRESULT(0);
+        // SAFETY: no message pointers escape. GetWindowRect writes to a local only.
+        unsafe {
+            if msg == WM_PAINT {
+                let _ = ValidateRect(Some(hwnd), None);
+                return LRESULT(0);
+            }
+            // UpdateLayeredWindow presents the *whole* HWND. A standard non-client
+            // frame would leave transparent strips on three sides. Maximized
+            // windows still need Windows' off-screen frame adjustment.
+            if !IsZoomed(hwnd).as_bool() && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 {
+                if msg == WM_NCCALCSIZE {
+                    return LRESULT(0);
+                }
+                let mut rect = RECT::default();
+                let x = l.0 as i16 as i32;
+                let y = (l.0 >> 16) as i16 as i32;
+                if GetWindowRect(hwnd, &mut rect).is_ok()
+                    && let Some(edge) = resize_edge(rect, x, y, GetDpiForWindow(hwnd))
+                {
+                    return LRESULT(edge as isize);
+                }
+            }
+        }
     }
     // SAFETY: forwards the original message and parameters to the next registered procedure.
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
@@ -270,7 +310,7 @@ unsafe extern "system" fn paint(
 mod tests {
     use super::*;
     #[test]
-    fn alpha_canvas_preserves_native_client_geometry_and_can_return_to_opaque() {
+    fn alpha_canvas_covers_the_resize_frame_and_can_return_to_opaque() {
         let mut ui = Ui::new().unwrap();
         let mut surface = Surface::new(
             crate::Kind::App { min: (100, 100) },
@@ -293,15 +333,29 @@ mod tests {
         let mut alpha = LayeredApp::new(&surface).unwrap();
         alpha.set_enabled(true);
         assert!(alpha.present(&mut surface, &mut ui, list.clone()).unwrap());
-        assert_eq!(surface.client_size(), original);
+        assert_eq!(surface.client_size(), alpha.size);
+        assert_eq!(alpha.offset, (0, 0));
         assert!(!alpha.present(&mut surface, &mut ui, list.clone()).unwrap());
         surface.place((100, 100, 640, 480));
         let resized = surface.client_size();
+        assert_eq!(resized, (640, 480));
         assert!(alpha.present(&mut surface, &mut ui, list.clone()).unwrap());
         assert_eq!(surface.client_size(), resized);
         alpha.set_enabled(false);
         surface.release();
-        surface.present(&mut ui, (0, 0), resized, list).unwrap();
-        assert_eq!(surface.client_size(), resized);
+        let restored = surface.client_size();
+        surface.present(&mut ui, (0, 0), restored, list).unwrap();
+        assert!(restored.0 <= resized.0 && restored.1 <= resized.1);
+    }
+
+    #[test]
+    fn resize_bands_follow_dpi_and_negative_monitor_origins() {
+        let rect = RECT { left: -800, top: -40, right: -160, bottom: 440 };
+        assert_eq!(resize_edge(rect, -800, 45, 96), Some(HTLEFT));
+        assert_eq!(resize_edge(rect, -161, 435, 96), Some(HTBOTTOMRIGHT));
+        assert_eq!(resize_edge(rect, -400, 433, 144), Some(HTBOTTOM));
+        assert_eq!(resize_edge(rect, -400, 433, 96), None);
+        assert_eq!(resize_edge(rect, -160, 22, 144), None);
+        assert_eq!(resize_edge(rect, -744, -20, 144), None);
     }
 }
