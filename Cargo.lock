@@ -2316,6 +2316,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wgpu",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
  "xkbcommon-dl",

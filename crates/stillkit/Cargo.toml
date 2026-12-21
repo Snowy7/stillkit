@@ -43,6 +43,7 @@ gpu = ["dep:wgpu", "dep:stillkit-glass", "dep:vello_hybrid", "dep:pollster", "de
 accesskit_windows.workspace = true
 windows-numerics.workspace = true
 windows-core.workspace = true
+windows-collections = "0.3"
 stillkit-glass = { path = "../stillkit-glass", optional = true }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12"], optional = true }
 
@@ -85,6 +86,8 @@ features = [
   # Windows.UI.Composition, and the transparency setting it follows.
   "System",
   "UI_Composition",
+  "Graphics_Effects",
+  "Win32_System_WinRT_Graphics_Direct2D",
   "UI_Composition_Desktop",
   "Win32_System_Registry",
   "Win32_System_WinRT",

@@ -260,3 +260,85 @@ fn app_windows_never_get_the_system_frost() {
     app.set_glass(glass(Rect::new(0.0, 0.0, 200.0, 120.0)));
     assert!(!app.has_glass() && !system().active());
 }
+
+/// Measure the composed pixels, not just the existence of an HWND. All sample
+/// points lie inside the test pattern. Neither window takes keyboard focus.
+#[test]
+#[ignore = "shows an owned striped panel on the input desktop for about one second"]
+fn frost_suppresses_sharp_detail_and_tracks_radius() {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PeekMessageW, DispatchMessageW, MSG, PM_REMOVE};
+    use std::time::{Duration, Instant};
+    let mut ui = Ui::new().unwrap();
+    let system = system();
+    assert!(system.available());
+    let at = (120, 140);
+    let size = (384, 192);
+    let area = Rect::new(0., 0., 384., 192.);
+    let mut stripes = Surface::new(Kind::Popup { activate: false }, "Frost sample", Role::Dialog).unwrap();
+    let mut pattern = DisplayList::default();
+    let white = Rgba::new(1., 1., 1., 1.);
+    pattern.ops.push(Op::Fill { rect: area, radius: 0., color: Rgba::new(0., 0., 0., 1.) });
+    for i in 0..48 {
+        pattern.ops.push(Op::Fill { rect: Rect::new((8*i) as f32, 0., 4., 96.), radius: 0., color: white });
+    }
+    pattern.ops.push(Op::Fill { rect: Rect::new(192., 96., 192., 96.), radius: 0., color: white });
+    // SAFETY: query only, no change to activation.
+    let focus = unsafe { GetForegroundWindow() };
+    stripes.present(&mut ui, at, size, pattern).unwrap();
+    stripes.show();
+    let mut plate = Surface::new(Kind::Popup { activate: false }, "Frost probe", Role::Dialog).unwrap();
+    plate.present(&mut ui, at, size, DisplayList {
+        ops: vec![Op::Fill { rect: area, radius: 0., color: Rgba::HIT }],
+        ..Default::default()
+    }).unwrap();
+    plate.show();
+    let measure = |blur| {
+        let material = GlassMaterial { blur, tint: Rgba::new(0., 0., 0., 0.17), ..FROST };
+        plate.set_glass(Some(Glass { body: area, radius: 8., material }));
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
+            let mut msg = MSG::default();
+            // SAFETY: dispatch only messages for this test thread.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let frost = system.window(plate.hwnd()).unwrap();
+        assert_eq!(under(plate.hwnd()), Some(frost));
+        assert_eq!(under(frost), Some(stripes.hwnd()));
+        assert_eq!(rect(stripes.hwnd()), (120, 140, 504, 332));
+        let red = |x, y| {
+            let point = windows::Win32::Foundation::POINT { x: at.0 + x, y: at.1 + y };
+            // SAFETY: sample only owned test pixels. Release the screen DC on
+            // the same thread before checking for a sampling error.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+                assert_eq!(WindowFromPoint(point), plate.hwnd(), "test panel obstructed");
+                let dc = GetDC(None);
+                assert!(!dc.is_invalid());
+                let pixel = GetPixel(dc, point.x, point.y);
+                ReleaseDC(None, dc);
+                assert_ne!(pixel.0, u32::MAX);
+                (pixel.0 & 255) as i32
+            }
+        };
+        let fine = (0..8).map(|i| (red(162 + i*8,48) - red(166 + i*8,48)).abs()).sum::<i32>() / 8;
+        let edge = red(211,144) - red(172,144);
+        eprintln!("blur {blur}: stripe contrast {fine}, broad edge contrast {edge}");
+        (fine, edge)
+    };
+    let clear = measure(0.);
+    let normal = measure(6.);
+    let strong = measure(40.);
+    plate.hide();
+    stripes.hide();
+    // SAFETY: query activation after the panel closes.
+    assert_eq!(unsafe { GetForegroundWindow() }, focus);
+    assert!(clear.0 > 150, "unobscured reference pattern");
+    assert!(normal.0 < 15 && strong.0 < 15, "sharp stripes leaked through");
+    assert!(normal.1 > strong.1 + 10, "blur strength did not change");
+}

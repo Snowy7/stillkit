@@ -850,13 +850,13 @@ stillkit::platform::windows::glass::system().active();     // its compositor is 
 ```
 
 **How.** Each CPU surface with glass gets a *frost window* directly under it, the size of its
-body: layered with a fully transparent bitmap (so it is click-through and moves with a
-position-only `UpdateLayeredWindow`), never activated, topmost when its surface is. A
+body. It is a click-through layered window with constant alpha, moved with `SetWindowPos`.
+It never takes focus and stays topmost when its surface is. A
 Windows.UI.Composition `DesktopWindowTarget` on it holds one visual clipped to the body's rounded
 rect (`RectangleClip` with corner radii): a `HostBackdropBrush` sprite (DWM's acrylic blur of
 what is behind the window, `DWMWA_USE_HOSTBACKDROPBRUSH`), and over it a colour sprite with the
-material's tint as given (its alpha is the stain). `blur` under half a pixel is clear glass: the
-tint alone. It speaks the same `Backdrop` contract as the engine, so views and components don't
+material's tint. A zero radius leaves the tint alone. Positive radii use a Gaussian filter
+over the full host backdrop, with a live scalar property for the requested deviation. It speaks the same `Backdrop` contract as the engine, so views and components don't
 change: the surface opens it after `show`, places it **before** every move and on reshapes,
 closes it on `hide` and drop; the surface's `WM_WINDOWPOSCHANGED` puts the frost back under it
 when its z-order changes. Nothing is opened until a surface opens glass; the windows, visuals and
@@ -867,7 +867,7 @@ Glaze, which installs its overlay client in the shell and Files before any surfa
 unchanged (`tests/backdrop_system.rs`). Without one, Windows uses the system backdrop; other
 platforms have none. `glass::available()` is true while it is: Windows 11, Settings'
 "Transparency effects" on (read per call, one registry value), and this thread able to make
-frost at all. That last check is a probe, run once per thread the first time anything asks: it
+frost at all. The first request on each thread probes support. It
 makes the dispatcher queue, a compositor and a hidden frost window with its target and blur, then
 drops them. While it is available, menus and `Frame::surface` take glass; otherwise views draw
 their fill as before.
@@ -875,7 +875,7 @@ their fill as before.
 **Failing closed, one per thread.** Every step can fail: a session with no usable composition (a
 service or CI session), a refused target, a window that can't be placed. Any failure, in the
 probe or in an open, means no frost: `open` returns false, a partly made frost is torn down, and
-`available()` stays false on that thread from then on. Nothing is `unwrap`ped. Each UI thread has
+`available()` returns false for five seconds. The next request retries without a timer or polling. Each UI thread has
 its own provider, queue and compositor. A compositor always comes from an activation factory
 fetched on its own thread, never `Compositor::new()`: windows-rs caches that factory for the whole
 process (it reports `IAgileObject`). Once the thread that first used it for a desktop window target
@@ -937,9 +937,10 @@ Both CPU rows load the same graphics modules (`d2d1`, `d3d10warp`, `d3d11`, `dxg
   popup, but only the whole window rect, unrounded. Not used.
 
 **Limits.** No lens, rim or liquid merging (GPU or an engine); separate shapes don't fuse
-(`set_glass_group` shows the first body). The blur radius is the system's, not `blur`. A fade
-(`set_alpha`) fades the surface, not its frost (a host backdrop under partial opacity drops its
-blur). Moves are two window updates in one turn of the loop, placed before the surface moves, as
+(`set_glass_group` shows the first body). Zero blur hides the frost and leaves the tint. Positive blur keeps the
+native backdrop fully visible and adjusts the standard deviation of a Gaussian filter over it.
+The system supplies a minimum blur. If the extra filter is unavailable, the system frost remains.
+A fade (`set_alpha`) animates the whole surface and its backdrop together. Moves are two window updates in one turn of the loop, placed before the surface moves, as
 the engine's windows are; nothing makes them one composition frame. The frost blurs what is behind the frost
 window, which is what is behind the surface.
 

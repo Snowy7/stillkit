@@ -14,18 +14,21 @@
 //!
 //! Nothing is made until the first surface opens glass, and the windows, visuals and compositor
 //! all go when the last one closes. What it can't do: lenses and rims (a lensed material gets the
-//! frost alone), liquid merging, choosing the blur radius (the system's), and app windows (they
-//! are opaque on the CPU). It needs Windows 11, Settings' "Transparency effects", and a session
-//! where a compositor and a desktop window target can actually be made (probed once per thread);
+//! frost alone), liquid merging, and reducing a positive blur below the native frost.
+//! The adjustable filter runs over the full-strength host backdrop. It needs Windows 11, Settings' "Transparency effects", and a session
+//! where a compositor and a desktop window target can actually be made;
 //! without any of them, [`available`](Backdrop::available) is false, nothing opens, and views draw
 //! their fill.
 //!
 //! Every UI thread has its own: the provider, its dispatcher queue, its compositor (activated from
 //! a factory fetched on that thread, never a process-wide cached one: [`compositor`]).
 
+mod gaussian;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::System::DispatcherQueueController;
@@ -86,9 +89,8 @@ fn create_queue(options: DispatcherQueueOptions) -> Result<DispatcherQueueContro
 pub struct SystemBackdrop {
     /// Made on the first open, dropped when the last frost closes.
     live: RefCell<Option<Live>>,
-    /// Whether this thread can make frost: `None` until probed ([`Self::usable`]); `false` from
-    /// then on after a failed probe or open.
-    usable: Cell<Option<bool>>,
+    /// Successful probes stay cached. A transient DWM failure only delays the next request.
+    usable: Cell<Option<Probe>>,
     /// A step made to fail ([`Self::fail_at`]).
     fault: Cell<Option<Step>>,
 }
@@ -109,6 +111,12 @@ pub enum Step {
     Brush,
     /// Placing an open frost (not probed: only an open reaches it).
     Place,
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Ready,
+    RetryAfter(Instant),
 }
 
 struct Live {
@@ -132,6 +140,8 @@ struct Visuals {
     _target: DesktopWindowTarget,
     body: ContainerVisual,
     blur: SpriteVisual,
+    filter: Option<windows::UI::Composition::CompositionEffectBrush>,
+    amount: Cell<Option<f32>>,
     tint: CompositionColorBrush,
 }
 
@@ -182,12 +192,18 @@ impl SystemBackdrop {
         Ok(())
     }
 
-    /// Whether this thread can make frost, found once by making it: the queue, a compositor, and
+    fn back_off(&self) {
+        self.usable.set(Some(Probe::RetryAfter(Instant::now() + Duration::from_secs(5))));
+    }
+
+    /// Whether this thread can make frost, verified by making the queue, a compositor, and
     /// a hidden frost window with its target and blur, all dropped again. Only asked on Windows
     /// 11, so older systems make nothing.
     fn usable(&self) -> bool {
-        if let Some(usable) = self.usable.get() {
-            return usable;
+        match self.usable.get() {
+            Some(Probe::Ready) => return true,
+            Some(Probe::RetryAfter(at)) if Instant::now() < at => return false,
+            _ => {}
         }
         let probe = || -> Result<()> {
             self.ensure_queue()?;
@@ -202,14 +218,15 @@ impl SystemBackdrop {
                 false
             }
         };
-        self.usable.set(Some(usable));
+        if usable {
+            self.usable.set(Some(Probe::Ready));
+        } else {
+            self.back_off();
+        }
         usable
     }
 
     fn try_open(&self, client: HWND, shape: Shape, radius: f32, material: &GlassMaterial) -> Result<()> {
-        if !self.available() {
-            bail!("unavailable");
-        }
         let mut slot = self.live.try_borrow_mut().context("re-entered")?;
         let live = match slot.take() {
             Some(live) => live,
@@ -309,12 +326,16 @@ impl Backdrop for SystemBackdrop {
     }
 
     fn open(&self, client: HWND, shape: Shape, radius: f32, material: &GlassMaterial) -> bool {
+        if !self.available() {
+            self.close(client);
+            return false;
+        }
         match self.try_open(client, shape, radius, material) {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("system backdrop: {e:#}");
-                // Fail closed: views draw their fill from now on.
-                self.usable.set(Some(false));
+                // Draw the fallback until a later request can safely re-probe.
+                self.back_off();
                 self.close(client);
                 false
             }
@@ -396,30 +417,22 @@ impl Frost {
         Ok(())
     }
 
-    /// The system owns the blur kernel. Blend its result independently from the
-    /// tint and from the parent visual's opening / closing animation.
+    /// A partially transparent blur leaks sharp text into the foreground. Only
+    /// the tint and the whole-window opening animation change opacity.
     fn material(&self, material: &GlassMaterial) -> Result<()> {
         let t = material.tint;
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         self.visuals.tint.SetColor(Color { A: byte(t.a), R: byte(t.r), G: byte(t.g), B: byte(t.b) })?;
-        self.visuals.blur.SetOpacity(frost_strength(material.blur))?;
+        let amount = material.blur.max(0.0);
+        if self.visuals.amount.get() != Some(amount) {
+            if let Some(filter) = &self.visuals.filter {
+                gaussian::update(filter, amount)?;
+            }
+            self.visuals.blur.SetIsVisible(amount > 0.0)?;
+            self.visuals.amount.set(Some(amount));
+        }
         Ok(())
     }
-}
-
-// A small amount should be barely perceptible. Keep useful contrast through
-// the normal range without a hard transition when a slider leaves zero.
-fn frost_strength(blur: f32) -> f32 {
-    1.0 - (-blur.max(0.0) / 12.0).exp()
-}
-
-#[test]
-fn frost_fades_continuously_from_clear_to_strong() {
-    let levels = [0.0, 0.25, 0.5, 1.0, 4.0, 12.0, 24.0, 48.0, 96.0].map(frost_strength);
-    assert_eq!(levels[0], 0.0);
-    assert!(levels[3] < 0.1);
-    assert!(levels.windows(2).all(|w| w[0] < w[1]));
-    assert!((0.99..=1.0).contains(&levels[8]));
 }
 
 impl Visuals {
@@ -438,7 +451,18 @@ impl Visuals {
         body.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         backdrop.check(Step::Brush)?;
         let blur = compositor.CreateSpriteVisual()?;
-        blur.SetBrush(&compositor.CreateHostBackdropBrush().context("host backdrop brush")?)?;
+        let host = compositor.CreateHostBackdropBrush().context("host backdrop brush")?;
+        let filter = match gaussian::create(compositor, &host) {
+            Ok(effect) => {
+                blur.SetBrush(&effect)?;
+                Some(effect)
+            }
+            Err(error) => {
+                log::warn!("using native frost without additional blur: {error}");
+                blur.SetBrush(&host)?;
+                None
+            }
+        };
         blur.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         let tint = compositor.CreateColorBrush()?;
         let stain = compositor.CreateSpriteVisual()?;
@@ -448,7 +472,7 @@ impl Visuals {
         children.InsertAtTop(&blur)?;
         children.InsertAtTop(&stain)?;
         target.SetRoot(&body)?;
-        Ok(Self { _target: target, body, blur, tint })
+        Ok(Self { _target: target, body, blur, filter, amount: Cell::new(None), tint })
     }
 }
 
