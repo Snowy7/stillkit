@@ -1400,11 +1400,13 @@ impl<'a, A: Clone> Builder<'a, A> {
             // Direct2D antialiases these vector primitives; never round the moving thumb.
             let mid = rect.top + rect.height() / 2.0;
             let thickness = self.px(3.0);
+            // Neutral inks in a gray palette, the accent in a coloured one.
+            let (fill, dot) = if self.kit.color.monochrome { (p.ink2, p.ink1) } else { (p.solid, p.solid) };
             track.top = mid - thickness / 2.0;
             track.bottom = mid + thickness / 2.0;
             self.fill(track, thickness / 2.0, p.control);
             let at = track.left + track.width() * t;
-            self.fill(Rect { right: at, ..track }, thickness / 2.0, p.ink2);
+            self.fill(Rect { right: at, ..track }, thickness / 2.0, fill);
             let diameter = self.px(if self.pressed(key) { 18.0 } else { 16.0 });
             let thumb = Rect::new(
                 at - diameter / 2.0,
@@ -1419,7 +1421,7 @@ impl<'a, A: Clone> Builder<'a, A> {
                     p.hover,
                 );
             }
-            self.fill(thumb, diameter / 2.0, p.ink1);
+            self.fill(thumb, diameter / 2.0, dot);
             self.focus_ring(
                 key,
                 thumb.inflate(self.px(3.0)),
