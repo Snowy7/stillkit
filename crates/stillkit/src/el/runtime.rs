@@ -314,8 +314,8 @@ pub struct Runtime<S> {
     pointing: Option<DisplayList>,
     // ---- Focus control --------------------------------------------------------------------
     /// Where `Tx::focus`/`blur` (or `Runtime::focus`/`blur`) move focus once the view has run,
-    /// and whether a key asked.
-    focus_to: Option<(Option<Key>, bool)>,
+    /// whether a key asked and whether to put the caret at the end.
+    focus_to: Option<(Option<Key>, bool, bool)>,
     /// Elements with a state look ([`El::hovered`], [`El::pressed`], [`El::focus_within`]),
     /// by identity.
     stateful: Vec<u64>,
@@ -466,8 +466,8 @@ impl<S> Runtime<S> {
             });
             self.relayout(before, old);
         }
-        if let Some((to, keyed)) = self.focus_to.take() {
-            self.move_focus(to, keyed);
+        if let Some((to, keyed, end)) = self.focus_to.take() {
+            self.move_focus(to, keyed, end);
         }
         self.follow_states();
         if !self.reveal.is_empty() {
@@ -732,13 +732,13 @@ impl<S> Runtime<S> {
         }
         self.reveal.extend(tx.reveal);
         if let Some(to) = tx.focus {
-            self.focus_to = Some((to, keyed));
+            self.focus_to = Some((to, keyed, tx.focus_end));
         }
     }
 
     /// Moves keyboard focus to the first focusable element keyed `key` (`None`: nowhere),
     /// showing its ring if `keyed` or the ring already showed, and scrolls it into view.
-    fn move_focus(&mut self, to: Option<Key>, keyed: bool) {
+    fn move_focus(&mut self, to: Option<Key>, keyed: bool, end: bool) {
         let Some(key) = to else {
             if self.ix.focus.is_some() {
                 (self.ix.focus, self.ix.focus_visible) = (None, false);
@@ -759,18 +759,25 @@ impl<S> Runtime<S> {
             (self.ix.focus, self.ix.focus_visible) = (Some(hit), visible);
             self.stale_paint = true;
         }
+        if end {
+            use super::edit::{Cmd, Move};
+            self.sync_focus();
+            if let Some((_, id, spec)) = self.focused_field() {
+                self.field_cmd(id, Cmd::Move(Move::Finish, false), spec.read_only, spec.secure);
+            }
+        }
         self.reveal_index(index);
     }
 
     /// Moves keyboard focus to the first focusable element keyed `key` once the view has run
     /// (at the next frame), keeping whether its ring shows, and scrolls it into view.
     pub fn focus(&mut self, key: &str) {
-        self.focus_to = Some((Some(key.into()), false));
+        self.focus_to = Some((Some(key.into()), false, false));
     }
 
     /// Takes keyboard focus away at the next frame: nothing has it.
     pub fn blur(&mut self) {
-        self.focus_to = Some((None, false));
+        self.focus_to = Some((None, false, false));
     }
 
     /// The next re-layout lands with no motion (the first frame stays the first).
@@ -2103,12 +2110,23 @@ impl<S> Runtime<S> {
     /// with its accessibility values, less the overlays drawn outside the window
     /// ([`popups`](Self::popups)). The surface draws only what differs from what it shows.
     pub fn present(&mut self, surface: &mut Surface, origin: (i32, i32)) -> Result<bool> {
+        let size = self.size;
+        self.present_with(surface, |surface, ui, list| surface.present(ui, origin, size, list))
+    }
+
+    /// [`present`](Self::present) through another canvas of the same window, such as
+    /// [`LayeredApp`](crate::layered_app::LayeredApp)'s: `draw` gets the frame to show.
+    pub fn present_with(
+        &mut self,
+        surface: &mut Surface,
+        draw: impl FnOnce(&mut Surface, &mut Ui, DisplayList) -> Result<bool>,
+    ) -> Result<bool> {
         if !self.semantics_sent {
             surface.set_accessibility_semantics(self.semantics.clone());
             self.semantics_sent = true;
         }
         let list = self.window_list.clone().unwrap_or_else(|| self.list.clone());
-        surface.present(&mut self.ui, origin, self.size, list)
+        draw(surface, &mut self.ui, list)
     }
 
     /// The latest frame drawn headless, through the same software target as a surface.
@@ -2705,12 +2723,13 @@ fn paint_el<S>(
         }
     }
     let inner = if el.group.is_some() { Some(index) } else { group };
-    let outer = scroll.map(|_| std::mem::take(&mut f.list.ops));
+    let cut = scroll.is_some() || el.clip;
+    let outer = cut.then(|| std::mem::take(&mut f.list.ops));
     let (first_hit, first_stop) = (f.list.hits.len(), w.nav.len());
     let scene = w.scene;
-    // What a scroll view's content can show is cut to it.
+    // What a scroll view's or a clipping box's content can show is cut to it.
     let clip = w.clip;
-    if scroll.is_some() {
+    if cut {
         w.clip = w.clip.intersect(rect);
     }
     for (n, child) in el.children.iter().enumerate() {
@@ -2727,9 +2746,11 @@ fn paint_el<S>(
     }
     if let Some(outer) = outer {
         let content = std::mem::replace(&mut f.list.ops, outer);
-        f.push(Op::Clipped {
-            rect,
-            ops: content.into(),
+        // Round what scrolls, not the view: its scrollbar and overscroll sit in the corners.
+        f.push(if scroll.is_none() && radius > 0.0 {
+            Op::RoundedClipped { rect, radius, ops: content.into() }
+        } else {
+            Op::Clipped { rect, ops: content.into() }
         });
         // Hits are cut to the view; those out of sight go, except the focused one.
         let shown: Vec<Hit> = f.list.hits.split_off(first_hit);
@@ -2745,7 +2766,7 @@ fn paint_el<S>(
             Some(h)
         }));
         // A view with focus stops inside is no Tab stop itself (it still takes a click's focus).
-        if w.nav.len() > first_stop {
+        if scroll.is_some() && w.nav.len() > first_stop {
             w.nav.retain(|stop| stop.hit != me.hit || stop.index != index);
         }
         if let Some(bar) = w.bars.get(&index).filter(|_| live) {
@@ -2753,7 +2774,7 @@ fn paint_el<S>(
         }
     }
     if controls && !el.quiet {
-        focus_ring(f, rect, radius, w.feedback.ring(me.hit, w.t));
+        focus_ring(f, w.clip, rect, radius, w.feedback.ring(me.hit, w.t));
     }
     if pose.backdrop_blur > 0.0 {
         f.list.ops.insert(start, Op::BackdropBlur { rect, radius, sigma: pose.backdrop_blur * pose.xf.s, opacity: 1.0 });
@@ -2797,15 +2818,22 @@ fn paint_el<S>(
 /// `shown` of the way in (always pushed, transparent at 0). Coming in it fades up and grows
 /// from the box's edge out to its gap; shown, it draws the same pixels as
 /// [`Frame::focus_ring`] with the default ring. Keyboard focus shows it, and a field shows it
-/// whenever it has focus (the caret is in it).
-fn focus_ring(f: &mut Frame, rect: Rect, radius: f32, shown: f32) {
+/// whenever it has focus (the caret is in it). A box against the edge of the view around it,
+/// `clip`, has the ring inside itself, where that view doesn't cut it off.
+fn focus_ring(f: &mut Frame, clip: Rect, rect: Rect, radius: f32, shown: f32) {
     let ring = f.theme.focus_ring;
     let width = f.px(ring.width).max(ring.width);
     let gap = (f.px(ring.gap) * shown).round();
+    let out = rect.inflate(f.px(ring.gap).round() + width);
+    let cut = (out.left < clip.left && rect.left >= clip.left)
+        || (out.top < clip.top && rect.top >= clip.top)
+        || (out.right > clip.right && rect.right <= clip.right)
+        || (out.bottom > clip.bottom && rect.bottom <= clip.bottom);
+    let out = if cut { -width / 2.0 } else { gap + width / 2.0 };
     let alpha = if shown >= 1.0 { ring.opacity } else { (ring.opacity * shown * 255.0).round() / 255.0 };
     f.push(Op::Stroke {
-        rect: rect.inflate(gap + width / 2.0),
-        radius: radius + gap + width / 2.0,
+        rect: rect.inflate(out),
+        radius: (radius + out).max(0.0),
         width,
         color: if alpha > 0.0 { f.theme.color.accent.with_alpha(alpha) } else { Rgba::TRANSPARENT },
     });

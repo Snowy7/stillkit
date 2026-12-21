@@ -1,4 +1,7 @@
 //! Shared calendar month model and native view (desktop widget and calendar flyout).
+/// Hijri date conversion and month names.
+pub mod hijri;
+
 use crate::{DisplayList, Hit, Op, Rect, Rgba, Role, TextStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,16 +135,17 @@ impl MonthGrid {
     /// Creates a new instance.
     pub fn new(month: Date, week_start: u32) -> Self {
         let month = Date { day: 1, ..month };
+        Self::starting(month, days_in_month(month.year, month.month), week_start)
+    }
+
+    /// A month of any calendar. Cells retain Gregorian dates for selection and events.
+    pub fn starting(month: Date, days: u32, week_start: u32) -> Self {
         let week_start = week_start % 7;
         let lead = (month.weekday() + 7 - week_start) % 7;
-        let count = (lead + days_in_month(month.year, month.month)).div_ceil(7) * 7;
+        let count = (lead + days).div_ceil(7) * 7;
         let cells = (0..count)
             .map(|i| {
-                if i < lead {
-                    None
-                } else {
-                    Date::new(month.year, month.month, i - lead + 1)
-                }
+                (lead..lead + days).contains(&i).then(|| month.add_days(i64::from(i - lead)))
             })
             .collect();
         Self {

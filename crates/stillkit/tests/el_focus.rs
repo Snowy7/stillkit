@@ -357,3 +357,30 @@ fn a_skipped_element_takes_the_pointer_but_not_a_tab_stop() {
     rt.frame(FRAME);
     assert_eq!(rt.state().pressed, ["handle"], "still pressed by the pointer");
 }
+
+/// Rows as wide as the list around them, the first against its top.
+fn flush_rows(_: &S) -> El<S> {
+    let row = |key| el().key(key).label(key).w_full().h(28.0).radius(6.0).on_press(|_: &mut S| {});
+    col().pad(20.0).child(el().key("list").w(120.0).h(70.0).scroll(stillkit::el::Axis::Vertical).child(col().child(row("a")).child(row("b")).child(row("c")).child(row("d"))))
+}
+
+#[test]
+fn a_ring_the_list_would_cut_goes_inside_its_row() {
+    fn rings(ops: &[Op], out: &mut Vec<Rect>) {
+        for op in ops {
+            match op {
+                Op::Clipped { ops, .. } => rings(ops, out),
+                Op::Stroke { rect, color, .. } if color.a > 0.0 => out.push(*rect),
+                _ => {}
+            }
+        }
+    }
+    let mut rt = runtime(flush_rows);
+    rt.set_reduced_motion(true);
+    rt.tab(false);
+    rt.frame(FRAME);
+    let mut shown = vec![];
+    rings(&rt.list().ops, &mut shown);
+    let half = rt.theme().focus_ring.width / 2.0;
+    assert_eq!(shown, [rt.find("a").unwrap().inflate(-half)]);
+}

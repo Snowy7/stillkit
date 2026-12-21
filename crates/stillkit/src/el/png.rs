@@ -4,7 +4,7 @@
 use crate::Image;
 
 /// `image` (premultiplied BGRA) as PNG bytes.
-pub(crate) fn encode(image: &Image) -> Vec<u8> {
+pub fn encode(image: &Image) -> Vec<u8> {
     let (w, h) = (image.width as usize, image.height as usize);
     let mut raw = Vec::with_capacity((w * 4 + 1) * h);
     for row in image.pixels.chunks_exact(w * 4).take(h) {

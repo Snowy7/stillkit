@@ -349,3 +349,33 @@ fn tab_indicator_and_ring_spring_then_settle() {
     }
     assert!(!r.animating());
 }
+
+/// A two-way slider is empty at its middle and fills towards the thumb on either side.
+#[test]
+fn a_slider_from_the_middle_fills_both_ways() {
+    let fill = |value: f32| {
+        let mut r = Runtime::new(
+            State::default(),
+            move |_| col().pad(10.).w(220.).child(Slider::new("Contrast", value).key("s").from_middle().build()),
+            gallery::themes().remove(0).1,
+            (400, 100),
+            1.,
+        )
+        .unwrap();
+        r.frame(Duration::ZERO);
+        let track = r.find("s/track").expect("the track");
+        let accent = gallery::themes().remove(0).1.color.accent;
+        let filled = r.list().ops.iter().find_map(|op| match op {
+            stillkit::Op::Fill { rect, color, .. } if *color == accent && rect.height() == track.height() => Some(*rect),
+            _ => None,
+        });
+        (track.center().x, filled)
+    };
+    let (middle, half) = fill(0.5);
+    assert!(half.is_none_or(|r| r.width() < 1.), "{half:?}");
+    let (_, low) = fill(0.25);
+    let (_, high) = fill(0.75);
+    let (low, high) = (low.expect("filled to the left"), high.expect("filled to the right"));
+    assert!((low.right - middle).abs() < 1. && low.width() > 30., "{low:?} {middle}");
+    assert!((high.left - middle).abs() < 1. && (high.width() - low.width()).abs() < 1., "{high:?} {low:?}");
+}

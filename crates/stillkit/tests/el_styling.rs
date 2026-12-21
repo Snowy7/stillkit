@@ -183,3 +183,27 @@ fn edges_light_the_top_and_shade_the_bottom_following_the_corners_and_states() {
     settle(&mut rt);
     assert_eq!(edges(&rt, r), (Some(GREEN), None), "pressed swaps the light; a clear edge draws nothing");
 }
+
+/// A frame smaller than what it holds: the overhang neither shows nor takes the pointer.
+#[test]
+fn a_clipped_box_cuts_its_children_and_their_hits_to_its_rounded_corners() {
+    let rt = runtime(|_| {
+        col().pad(10.0).child(
+            el().key("frame").w(60.0).h(40.0).radius(8.0).clip().child(
+                el().key("picture").absolute(-20.0, -20.0).w(120.0).h(90.0).fill(RED).on_press(|_| {}),
+            ),
+        )
+    });
+    let frame = rt.find("frame").unwrap();
+    let picture = rt.find("picture").unwrap();
+    assert!(picture.left < frame.left && picture.right > frame.right);
+    let cut = rt.list().ops.iter().find_map(|op| match op {
+        Op::RoundedClipped { rect, radius, .. } => Some((*rect, *radius)),
+        _ => None,
+    });
+    assert_eq!(cut, Some((frame, 16.0)), "8 design px at 2x");
+    assert!(!rt.list().hits.is_empty());
+    for hit in &rt.list().hits {
+        assert!(hit.rect.right <= frame.right && hit.rect.bottom <= frame.bottom, "{hit:?}");
+    }
+}

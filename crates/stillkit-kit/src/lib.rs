@@ -6,10 +6,10 @@ pub use markdown::Markdown;
 
 use std::sync::Arc;
 use stillkit::el::{
-    Align, El, Justify, Len, Orientation, Paint, Transition, col, el, grid, icon, row, text, token,
+    self, Align, El, Justify, Len, Orientation, Paint, Transition, col, el, grid, icon, row, text, token,
 };
 pub use stillkit::icons::Icon;
-use stillkit::{Rgba, Role, TextRole, Theme};
+use stillkit::{Op, Rect, Rgba, Role, TextRole, Theme};
 
 /// Resolve contrast against a component's own composited surface.
 pub fn readable(ink: Rgba, surface: Rgba, floor: f32) -> Rgba {
@@ -379,10 +379,36 @@ fn track<S>(
     n = n.child(el().w(0.).grow(1. - value));
     n
 }
+/// A thin track for a value that goes both ways: the fill is what it is off the middle.
+fn middle_track<S>(value: f32, key: &Option<Arc<str>>) -> El<S> {
+    const THUMB: f32 = 18.;
+    let fill = el::paint(move |f, rect, _| {
+        // The thumb's centre travels the track less half a thumb at each end.
+        let half = THUMB / 2. * rect.height() / 4.;
+        let thumb = rect.left + half + value * (rect.width() - half * 2.);
+        let middle = (rect.left + rect.right) / 2.;
+        let (left, right) = (thumb.min(middle), thumb.max(middle));
+        let color = f.theme.color.accent;
+        f.push(Op::Fill { rect: Rect { left, right, ..rect }, radius: 0., color });
+    });
+    let space = |grow: f32| el().w(0.).grow(grow);
+    row()
+        .key(part(key, "track"))
+        .h(4.)
+        .w_full()
+        .radius(999.)
+        .fill(token::FILL)
+        .align(Align::Center)
+        .child(fill.absolute(0., 0.).w_full().h(4.))
+        .child(space(value))
+        .child(el().key(part(key, "thumb")).size(THUMB).radius(THUMB / 2.).fill(token::KNOB))
+        .child(space(1. - value))
+}
 /// Slider in 0..=1. `icon` selects the thick Control Center bar.
 pub struct Slider<S> {
     label: Arc<str>,
     value: f32,
+    middle: bool,
     step: f32,
     glyph: Option<Icon>,
     key: Option<Arc<str>>,
@@ -394,12 +420,18 @@ impl<S: 'static> Slider<S> {
         Self {
             label: label.into(),
             value: unit(value),
+            middle: false,
             step: 0.01,
             glyph: None,
             key: None,
             disabled: false,
             change: None,
         }
+    }
+    /// The value goes both ways from the middle, so the fill does too. For the thin track.
+    pub fn from_middle(mut self) -> Self {
+        self.middle = true;
+        self
     }
     pub fn key(mut self, k: impl Into<Arc<str>>) -> Self {
         self.key = Some(k.into());
@@ -433,13 +465,17 @@ impl<S: 'static> Slider<S> {
             .role(Role::Slider)
             .label(format!("{} {}%", self.label, (self.value * 100.).round()))
             .range(0., 1., f64::from(self.step), f64::from(self.value))
-            .child(track(
-                self.value,
-                if self.glyph.is_some() { 28. } else { 4. },
-                self.glyph,
-                &self.key,
-                self.glyph.is_none(),
-            ));
+            .child(if self.middle && self.glyph.is_none() {
+                middle_track(self.value, &self.key)
+            } else {
+                track(
+                    self.value,
+                    if self.glyph.is_some() { 28. } else { 4. },
+                    self.glyph,
+                    &self.key,
+                    self.glyph.is_none(),
+                )
+            });
         if let Some(f) = self.change {
             let step = self.step;
             let change = f.clone();

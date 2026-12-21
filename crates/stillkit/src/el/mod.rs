@@ -71,6 +71,10 @@ pub use clipboard::{Clipboard, Memory as MemoryClipboard};
 /// an app's own "Copy" action).
 pub use crate::platform::current::clipboard::System as SystemClipboard;
 pub use host::{App, Input, Script, run};
+/// An image as PNG bytes, as `--snap` writes them.
+pub use png::encode as png;
+#[cfg(any(windows, target_os = "macos"))]
+pub use host::{Popups, screen_around};
 /// What a trigger opens, as [`crate::Detail::popup`] tells assistive technology.
 pub use accesskit::HasPopup;
 /// Shadows for [`El::shadow_level`] and [`El::box_shadow`].

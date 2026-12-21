@@ -460,7 +460,7 @@ const FRAMES: Duration = Duration::from_secs(10);
 /// The work area of the monitor under the middle of the window, in the window's pixels
 /// (where overlays may escape to).
 #[cfg(any(windows, target_os = "macos"))]
-fn screen_around(client: (i32, i32), size: (u32, u32)) -> Rect {
+pub fn screen_around(client: (i32, i32), size: (u32, u32)) -> Rect {
     let (cx, cy) = (client.0 + size.0 as i32 / 2, client.1 + size.1 as i32 / 2);
     let (l, t, r, b) = crate::screen_at(cx, cy).work;
     Rect::new((l - client.0) as f32, (t - client.1) as f32, (r - l) as f32, (b - t) as f32)
@@ -468,10 +468,11 @@ fn screen_around(client: (i32, i32), size: (u32, u32)) -> Rect {
 
 /// Popup surfaces showing the overlays that escaped the window ([`Runtime::popups`]): made
 /// when one opens (or taken from a pool), shown without activation so keys stay with the
-/// window, and hidden again (their bitmaps released) when it closes.
+/// window, and hidden again (their bitmaps released) when it closes. Public for apps that host
+/// a [`Runtime`] in their own loop.
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Default)]
-struct Popups {
+pub struct Popups {
     open: Vec<(u64, Surface, Rect)>,
     pool: Vec<Surface>,
 }
@@ -480,7 +481,7 @@ struct Popups {
 impl Popups {
     /// A popup surface's event as the runtime takes it: pointers in the window's pixels.
     /// The pointer leaving a popup is the window's business (it gets the pointer next).
-    fn input(&self, id: crate::SurfaceId, event: Event) -> Option<Event> {
+    pub fn input(&self, id: crate::SurfaceId, event: Event) -> Option<Event> {
         let (_, _, rect) = self.open.iter().find(|(_, s, _)| s.id() == id)?;
         let shift = |mut p: crate::Pointer| {
             p.at = crate::Point::new(p.at.x + rect.left, p.at.y + rect.top);
@@ -497,7 +498,9 @@ impl Popups {
         })
     }
 
-    fn sync<S>(&mut self, rt: &mut Runtime<S>, client: (i32, i32)) -> Result<()> {
+    /// Opens, moves, redraws and closes surfaces to match [`Runtime::popups`]; `client` is the
+    /// window's client corner on screen. Call it after every presented frame.
+    pub fn sync<S>(&mut self, rt: &mut Runtime<S>, client: (i32, i32)) -> Result<()> {
         let want = rt.popups().to_vec();
         let mut i = 0;
         while i < self.open.len() {

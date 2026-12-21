@@ -164,6 +164,7 @@ pub struct Tx {
     pub(crate) reveal: Vec<Key>,
     /// Where focus goes once the view has run: an element by key, or nowhere (`None`).
     pub(crate) focus: Option<Option<Key>>,
+    pub(crate) focus_end: bool,
 }
 
 impl Tx {
@@ -210,6 +211,14 @@ impl Tx {
     /// already showing. A key no focusable element has leaves focus where it is.
     pub fn focus(&mut self, key: impl Into<Key>) {
         self.focus = Some(Some(key.into()));
+        self.focus_end = false;
+    }
+
+    /// Like [`focus`](Self::focus), but places the caret after the field's new value,
+    /// even for a select-all field. Useful when the first typed letter opens a search.
+    pub fn focus_end(&mut self, key: impl Into<Key>) {
+        self.focus(key);
+        self.focus_end = true;
     }
 
     /// Once the view has run, takes keyboard focus away (a search field's Escape): nothing
@@ -794,6 +803,8 @@ pub struct El<S> {
     pub(crate) scroll: Option<Axis>,
     /// A scroll view that stays at its end while content grows ([`El::follow_end`]).
     pub(crate) follow_end: bool,
+    /// Children are cut to the box ([`El::clip`]).
+    pub(crate) clip: bool,
     pub(crate) on_context: Option<OnContext<S>>,
     pub(crate) on_timeout: Option<OnTimeout<S>>,
     pub(crate) on_char: Option<OnChar<S>>,
@@ -850,6 +861,7 @@ fn new<S>(what: What) -> El<S> {
         group: None,
         scroll: None,
         follow_end: false,
+        clip: false,
         on_context: None,
         on_timeout: None,
         on_char: None,
@@ -1463,6 +1475,13 @@ impl<S> El<S> {
     /// scrolls to the end again. Works with [`super::virtual_list`].
     pub fn follow_end(mut self) -> Self {
         self.follow_end = true;
+        self
+    }
+
+    /// Cuts what its children draw, and their hits, to the box and its rounded corners: a
+    /// picture larger than its frame, a card whose content runs to the edge.
+    pub fn clip(mut self) -> Self {
+        self.clip = true;
         self
     }
 

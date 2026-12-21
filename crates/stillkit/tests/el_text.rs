@@ -217,6 +217,24 @@ fn a_committing_field_keeps_typing_until_enter_and_reverts_when_left() {
 }
 
 #[test]
+fn typing_to_search_keeps_the_first_character() {
+    let mut rt = Runtime::new(String::new(), |s: &String| {
+        col().on_char(|s: &mut String, c, tx| {
+            s.push(c);
+            tx.focus_end("search");
+            Handled::Yes
+        }).child(text_input("search").value(s.clone()).select_all_on_focus()
+            .on_input(|s: &mut String, value| *s = value.into()))
+    }, theme(), (240, 100), 1.0).unwrap();
+    rt.frame(FRAME);
+    rt.type_text("é");
+    rt.frame(FRAME);
+    rt.type_text("lan");
+    rt.frame(FRAME);
+    assert_eq!(rt.state(), "élan");
+}
+
+#[test]
 fn enter_submits_tab_leaves_and_other_keys_bubble() {
     let mut rt = runtime();
     focus(&mut rt, "name");

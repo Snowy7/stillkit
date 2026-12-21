@@ -64,6 +64,8 @@ notes area).
   `invalid(bool)`, `active_descendant(key)`. See [Accessibility values](#accessibility-values).
 - **Keyboard:** `focus_group(Orientation)`, `select_follows_focus()`; `tx.focus(key)`,
   `tx.blur()`. See [Keys and focus](#keys-and-focus).
+- **Clipping:** `clip()` cuts what the children draw, and their hits, to the box and its rounded
+  corners, for a picture larger than its frame.
 - **Scrolling:** `scroll(Axis::Vertical | Horizontal)`. See [Scroll views](#scroll-views).
 - **Overlays:** `overlay(popover(..) | menu(..) | dialog(..) | toasts(..))`, `tooltip(text)`.
   See [Overlays](#overlays).
@@ -370,8 +372,10 @@ say whether they used it.
 
 **Focus by key.** `tx.focus(key)` (from any handler) and `Runtime::focus(key)` (from the
 host) move focus to the first focusable element keyed `key` once the view has run, and scroll
-it into view; `tx.blur()` and `Runtime::blur()` take it away. A key handler's move shows the
-ring; others keep whether it showed. A key no enabled, focusable element has leaves focus
+it into view. `tx.focus_end(key)` also places the caret after the new value, overriding select-all.
+`tx.blur()` and `Runtime::blur()` take focus away. A key handler's move shows the
+ring; others keep whether it showed. A ring that the scroll view or window
+around it would cut is drawn inside its element. A key no enabled, focusable element has leaves focus
 where it is. A tree's Left to its parent and Right into its first child, a search field's
 Escape, a combobox's Down into its list are each one call.
 
