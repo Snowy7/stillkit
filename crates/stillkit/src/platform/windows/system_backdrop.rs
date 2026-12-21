@@ -396,15 +396,30 @@ impl Frost {
         Ok(())
     }
 
-    /// The tint over the frost, as it is given (its alpha is the stain's strength). No frost at
-    /// all (`blur` under half a pixel) is clear glass: the tint alone over what is behind.
+    /// The system owns the blur kernel. Blend its result independently from the
+    /// tint and from the parent visual's opening / closing animation.
     fn material(&self, material: &GlassMaterial) -> Result<()> {
         let t = material.tint;
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         self.visuals.tint.SetColor(Color { A: byte(t.a), R: byte(t.r), G: byte(t.g), B: byte(t.b) })?;
-        self.visuals.blur.SetIsVisible(material.blur >= 0.5)?;
+        self.visuals.blur.SetOpacity(frost_strength(material.blur))?;
         Ok(())
     }
+}
+
+// A small amount should be barely perceptible. Keep useful contrast through
+// the normal range without a hard transition when a slider leaves zero.
+fn frost_strength(blur: f32) -> f32 {
+    1.0 - (-blur.max(0.0) / 12.0).exp()
+}
+
+#[test]
+fn frost_fades_continuously_from_clear_to_strong() {
+    let levels = [0.0, 0.25, 0.5, 1.0, 4.0, 12.0, 24.0, 48.0, 96.0].map(frost_strength);
+    assert_eq!(levels[0], 0.0);
+    assert!(levels[3] < 0.1);
+    assert!(levels.windows(2).all(|w| w[0] < w[1]));
+    assert!((0.99..=1.0).contains(&levels[8]));
 }
 
 impl Visuals {
