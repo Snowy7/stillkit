@@ -16,6 +16,13 @@ use crate::el::Modifiers;
 thread_local! {
     /// When [`wait`] returns even if no message comes.
     static WAKE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static ON_WAIT: Cell<Option<fn(bool)>> = const { Cell::new(None) };
+}
+
+/// Calls `hook` with `true` right before this thread waits for messages and with `false` right
+/// after, so an app can notice when it stops looking at them.
+pub fn on_wait(hook: Option<fn(bool)>) {
+    ON_WAIT.set(hook);
 }
 
 /// The primary screen's size in device pixels.
@@ -67,9 +74,17 @@ pub fn wait_for(timeout: std::time::Duration) {
 }
 
 fn pump(millis: u32) {
-    // SAFETY: a standard message pump on this thread, with no handles to outlive.
+    let hook = ON_WAIT.get();
+    if let Some(hook) = hook {
+        hook(true);
+    }
+    // SAFETY: waits for this thread's messages, with no handles to outlive.
+    unsafe { MsgWaitForMultipleObjectsEx(None, millis, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+    if let Some(hook) = hook {
+        hook(false);
+    }
+    // SAFETY: a standard message pump on this thread.
     unsafe {
-        MsgWaitForMultipleObjectsEx(None, millis, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
