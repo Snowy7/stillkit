@@ -680,6 +680,24 @@ fn collect_damage(old: &[Op], new: &[Op], clip: Option<Rect>, out: &mut Vec<Rect
                 i += 1;
                 j += 1;
             }
+            // An app window's whole frame sits in one of these (its round corners).
+            (
+                Some(Op::RoundedClipped { rect: a, radius: was, ops: before }),
+                Some(Op::RoundedClipped { rect: b, radius: is, ops: after }),
+            ) if a == b && was == is => {
+                let inner = clip.map_or(*a, |outer| intersection(outer, *a));
+                collect_damage(before, after, Some(inner), out);
+                i += 1;
+                j += 1;
+            }
+            (Some(Op::Transformed { transform: a, ops: before }), Some(Op::Transformed { transform: b, ops: after })) if a == b => {
+                let mut inner = Vec::new();
+                collect_damage(before, after, None, &mut inner);
+                // The antialiasing pixel is outside the transform, so it doesn't shrink with it.
+                inner.iter().for_each(|rect| push(out, clip, a.bounds(*rect).inflate(1.0)));
+                i += 1;
+                j += 1;
+            }
             (Some(a), Some(b)) => {
                 // Ops inserted (or removed) here: the lists line up again a few ops on. A run
                 // never skips a clip boundary: ops past a moved Clip/Unclip draw under another
@@ -949,6 +967,19 @@ mod tests {
             ops: vec![fill(0.0), fill(100.0), fill(510.0)].into(),
         }]);
         assert_eq!(changed_outside.damage(&outside), None);
+    }
+
+    #[test]
+    fn a_change_inside_a_rounded_window_or_a_transform_damages_only_itself() {
+        let window = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let framed = |x| list(vec![Op::RoundedClipped { rect: window, radius: 8.0, ops: vec![fill(0.0), fill(x), fill(300.0)].into() }]);
+        assert_eq!(framed(105.0).damage(&framed(100.0)), Some(Rect::new(99.0, 0.0, 17.0, 11.0)));
+        let halved = |x| list(vec![Op::Transformed {
+            transform: crate::Transform([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]),
+            ops: vec![fill(0.0), fill(x), fill(300.0)].into(),
+        }]);
+        let damage = halved(110.0).damage(&halved(100.0)).unwrap();
+        assert!(damage.left < 50.0 && damage.right > 60.0 && damage.width() < 16.0, "{damage:?}");
     }
 
     #[test]

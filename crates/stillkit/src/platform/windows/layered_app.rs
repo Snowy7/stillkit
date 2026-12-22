@@ -152,13 +152,21 @@ impl LayeredApp {
         let offset = (client.x - window.left, client.y - window.top);
         let origin = (window.left, window.top);
         let resized = self.pixels.is_none() || size != self.size || offset != self.offset;
-        let damage = if resized {
-            Some(PixelRect::full(size.0, size.1))
+        // Changes far apart (a hover and a meter) each repaint alone.
+        let regions: Vec<PixelRect> = if resized {
+            vec![PixelRect::full(size.0, size.1)]
         } else {
-            list.damage(surface.shown())
+            list.damage_regions(surface.shown())
+                .into_iter()
                 .map(|area| area.offset(offset.0 as f32, offset.1 as f32))
-                .and_then(|area| area.pixels(size.0, size.1))
+                .filter_map(|area| area.pixels(size.0, size.1))
+                .collect()
         };
+        let damage = regions
+            .iter()
+            .map(|area| area.to_rect())
+            .reduce(Rect::union)
+            .and_then(|area| area.pixels(size.0, size.1));
         if resized {
             self.pixels = None;
             self.pixels = Some((
@@ -166,7 +174,7 @@ impl LayeredApp {
                 Bitmap::new(size.0, size.1)?,
             ));
         }
-        if let Some(area) = damage {
+        if damage.is_some() {
             let (canvas, bitmap) = self.pixels.as_mut().expect("allocated above");
             let mut translated = list.translated(offset.0 as f32, offset.1 as f32);
             // Keep the invisible native resize frame hit-testable too.
@@ -178,8 +186,8 @@ impl LayeredApp {
                     color: Rgba::HIT,
                 },
             );
-            canvas.draw(&mut ui.text, &translated, area)?;
-            canvas.read(area, |row, bytes| {
+            canvas.draw_regions(&mut ui.text, &translated, &regions)?;
+            canvas.read_regions(&regions, |area, row, bytes| {
                 let at = (area.y + row) as usize * bitmap.width as usize * 4 + area.x as usize * 4;
                 // SAFETY: `area` is clipped to this live DIB's allocation above.
                 unsafe {
