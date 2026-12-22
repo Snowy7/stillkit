@@ -1,8 +1,9 @@
-//! A compact native color popover. The owner routes pointer/key input and provides the hex
-//! text field; this component owns the color model, geometry, painting and accessible targets.
+//! The parts of a color picker: a shade area and a hue strip. The owner places them, routes
+//! pointer and key input and provides the text field; this owns the color model, the painting
+//! and the accessible targets.
 use std::sync::{Arc, OnceLock};
 
-use crate::controls::{Align, Behavior, Builder, Font, Key, key};
+use crate::controls::{Behavior, Builder, Key, key};
 use crate::{Image, Op, Point, Rect, Rgba, Role, Semantics};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,87 +98,60 @@ fn gradient(width: u32, height: u32, color: impl Fn(u32, u32) -> [u8; 3]) -> Arc
     })
 }
 
-/// Draws a square, hue strip and hex-field well. Returns the well for the owner's native field.
-pub fn draw<A: Clone>(
-    b: &mut Builder<'_, A>,
-    id: Key,
-    rect: Rect,
-    color: Hsv,
-    title: &str,
-    mut action: impl FnMut(Part, Rect) -> A,
-) -> Rect {
-    let pad = b.px(12.0);
-    b.list.ops.push(Op::Shadow {
-        rect,
-        radius: b.px(10.0),
-        spread: b.px(9.0),
-        drop: b.px(3.0),
-        color: b.p.shadow,
-    });
-    b.fill(rect, b.px(10.0), b.p.panel);
-    b.stroke(rect, b.px(10.0), b.px(1.0), b.p.control);
-    let font = b.font(Font::Caption);
-    b.text_in(
-        Rect::new(
-            rect.left + pad,
-            rect.top + pad,
-            rect.width() - 2.0 * pad,
-            b.px(20.0),
-        ),
-        title,
-        &font,
-        b.p.ink1,
-        Align::Start,
-    );
-    let size = rect.width() - pad * 2.0;
-    let square = Rect::new(rect.left + pad, rect.top + b.px(38.0), size, size);
-    let image = gradient(96, 96, |x, y| {
+/// The knob on a color area: a white ring around the color it stands on, with a dark hairline
+/// so it shows on any color.
+fn knob<A: Clone>(b: &mut Builder<'_, A>, at: Point, size: f32, color: [u8; 3]) {
+    let rect = Rect::new(at.x - size / 2.0, at.y - size / 2.0, size, size);
+    b.fill(rect.inflate(b.px(1.0)), size / 2.0 + b.px(1.0), Rgba::new(0.0, 0.0, 0.0, 0.35));
+    b.fill(rect, size / 2.0, Rgba::new(1.0, 1.0, 1.0, 1.0));
+    let inner = rect.inflate(-b.px(2.5));
+    b.fill(inner, inner.height() / 2.0, Rgba::rgb8(color, 1.0));
+}
+
+/// The saturation (across) and brightness (up) of `color`'s hue. `action` receives drags.
+pub fn shade<A: Clone>(b: &mut Builder<'_, A>, id: Key, rect: Rect, color: Hsv, action: A) {
+    let image = gradient(96, 64, |x, y| {
         Hsv {
             hue: color.hue,
             saturation: x as f32 / 95.0,
-            value: 1.0 - y as f32 / 95.0,
+            value: 1.0 - y as f32 / 63.0,
         }
         .rgb()
     });
+    let radius = b.px(8.0);
     b.list.ops.push(Op::RoundedImage {
-        rect: square,
+        rect,
         image,
         opacity: 1.0,
         source: None,
-        radius: b.px(4.0),
+        radius,
     });
-    let point = Point::new(
-        square.left + size * color.saturation,
-        square.top + size * (1.0 - color.value),
+    // The knob stays whole inside the area at its edges.
+    let size = b.px(16.0);
+    let reach = rect.inflate(-size / 2.0);
+    let at = Point::new(
+        (rect.left + rect.width() * color.saturation).clamp(reach.left, reach.right),
+        (rect.top + rect.height() * (1.0 - color.value)).clamp(reach.top, reach.bottom),
     );
-    let marker = Rect::new(
-        point.x - b.px(4.0),
-        point.y - b.px(4.0),
-        b.px(8.0),
-        b.px(8.0),
-    );
-    b.stroke(
-        marker.inflate(b.px(1.0)),
-        b.px(5.0),
-        b.px(2.0),
-        Rgba::new(0.0, 0.0, 0.0, 0.8),
-    );
-    b.stroke(marker, b.px(4.0), b.px(1.5), Rgba::new(1.0, 1.0, 1.0, 1.0));
-    let square_key = key((id, "sv"));
+    knob(b, at, size, color.rgb());
+    let key = key((id, "sv"));
     b.hit(
-        square_key,
-        square,
+        key,
+        rect,
         Role::ColorWell,
         &format!(
             "Saturation {:.0}%, brightness {:.0}%. Arrow keys adjust color",
             color.saturation * 100.0,
             color.value * 100.0
         ),
-        action(Part::SaturationValue, square),
+        action,
         Behavior::Drag,
     );
-    b.focus_ring(square_key, square, b.px(4.0));
-    let hue = Rect::new(square.left, square.bottom + b.px(12.0), size, b.px(16.0));
+    b.focus_ring(key, rect, radius);
+}
+
+/// The strip of hues. `action` receives drags.
+pub fn hue<A: Clone>(b: &mut Builder<'_, A>, id: Key, rect: Rect, color: Hsv, action: A) {
     static HUE: OnceLock<Arc<Image>> = OnceLock::new();
     let image = HUE
         .get_or_init(|| {
@@ -191,33 +165,33 @@ pub fn draw<A: Clone>(
             })
         })
         .clone();
+    let radius = rect.height() / 2.0;
     b.list.ops.push(Op::RoundedImage {
-        rect: hue,
+        rect,
         image,
         opacity: 1.0,
         source: None,
-        radius: b.px(4.0),
+        radius,
     });
-    let x = hue.left + hue.width() * color.hue / 360.0;
-    let thumb = Rect::new(
-        x - b.px(3.0),
-        hue.top - b.px(2.0),
-        b.px(6.0),
-        hue.height() + b.px(4.0),
-    );
-    b.fill(thumb, b.px(3.0), Rgba::new(1.0, 1.0, 1.0, 1.0));
-    b.stroke(thumb, b.px(3.0), b.px(1.0), Rgba::new(0.0, 0.0, 0.0, 0.7));
-    let hue_key = key((id, "hue"));
+    let size = rect.height() + b.px(4.0);
+    let x = (rect.left + rect.width() * color.hue / 360.0).clamp(rect.left + radius, rect.right - radius);
+    let full = Hsv {
+        hue: color.hue,
+        saturation: 1.0,
+        value: 1.0,
+    };
+    knob(b, Point::new(x, (rect.top + rect.bottom) / 2.0), size, full.rgb());
+    let key = key((id, "hue"));
     b.hit(
-        hue_key,
-        hue.inflate(b.px(4.0)),
+        key,
+        rect.inflate(b.px(4.0)),
         Role::Slider,
         &format!("Hue, {:.0} degrees", color.hue),
-        action(Part::Hue, hue),
+        action,
         Behavior::Drag,
     );
     b.semantics(
-        hue_key,
+        key,
         Semantics::Range {
             value: color.hue as f64,
             min: 0.0,
@@ -225,8 +199,7 @@ pub fn draw<A: Clone>(
             step: 1.0,
         },
     );
-    b.focus_ring(hue_key, hue, b.px(4.0));
-    Rect::new(square.left, hue.bottom + b.px(12.0), size, b.px(32.0))
+    b.focus_ring(key, rect, radius);
 }
 
 #[cfg(test)]
