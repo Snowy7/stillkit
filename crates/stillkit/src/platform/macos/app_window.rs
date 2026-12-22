@@ -33,8 +33,10 @@ pub enum Cursor {
     Hand,
     /// Move.
     Move,
-    /// Resize.
+    /// Resize along the falling diagonal (top left, bottom right).
     Resize,
+    /// Resize along the rising diagonal (top right, bottom left).
+    ResizeRising,
     /// Resize horizontal.
     ResizeHorizontal,
     /// Resize vertically (a horizontal splitter).

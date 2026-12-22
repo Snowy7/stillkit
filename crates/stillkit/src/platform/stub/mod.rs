@@ -41,6 +41,7 @@ pub mod app_window {
         Hand,
         Move,
         Resize,
+        ResizeRising,
         ResizeHorizontal,
         ResizeVertical,
         Grab,

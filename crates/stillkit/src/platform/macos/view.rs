@@ -462,7 +462,7 @@ impl View {
 
     fn cursor_shape(&self) -> Retained<NSCursor> {
         match self.ivars().cursor.get() {
-            Cursor::Arrow | Cursor::Resize => NSCursor::arrowCursor(),
+            Cursor::Arrow | Cursor::Resize | Cursor::ResizeRising => NSCursor::arrowCursor(),
             Cursor::Text => NSCursor::IBeamCursor(),
             Cursor::Hand => NSCursor::pointingHandCursor(),
             Cursor::Move => NSCursor::openHandCursor(),
