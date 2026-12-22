@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPlacement, WINDOWPLACEMENT, GetWindowRect,
     WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::HSTRING;
@@ -115,7 +115,6 @@ pub(crate) struct AppShared {
     pub(crate) size: Cell<(u32, u32)>,
     /// Fills what the canvas doesn't cover yet (a frame mid-resize).
     background: Cell<Rgba>,
-    cursor: Cell<Cursor>,
     /// Inside Windows' modal size/move loop.
     sizing: Cell<bool>,
     /// The caption button pressed (an `HT*` code), until it's released.
@@ -139,7 +138,6 @@ impl AppShared {
             canvas: RefCell::new(None),
             size: Cell::new((0, 0)),
             background: Cell::new(Rgba::new(0.04, 0.04, 0.04, 1.0)),
-            cursor: Cell::new(Cursor::Arrow),
             sizing: Cell::new(false),
             pressed: Cell::new(0),
             square: Cell::new(None),
@@ -418,29 +416,6 @@ pub(crate) fn message(
             }
             Some(LRESULT(0))
         }
-        WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
-            let shape = match app.cursor.get() {
-                Cursor::Arrow => IDC_ARROW,
-                Cursor::Text => IDC_IBEAM,
-                Cursor::Hand => IDC_HAND,
-                Cursor::Move => IDC_SIZEALL,
-                Cursor::Resize => IDC_SIZENWSE,
-                Cursor::ResizeRising => IDC_SIZENESW,
-                Cursor::ResizeHorizontal => IDC_SIZEWE,
-                Cursor::ResizeVertical => IDC_SIZENS,
-                Cursor::Grab | Cursor::Grabbing => IDC_HAND,
-                Cursor::Crosshair => IDC_CROSS,
-                Cursor::NotAllowed => IDC_NO,
-                Cursor::Copy => IDC_ARROW,
-            };
-            // SAFETY: a shared system cursor.
-            unsafe {
-                if let Ok(cursor) = LoadCursorW(None, shape) {
-                    SetCursor(Some(HCURSOR(cursor.0)));
-                }
-            }
-            Some(LRESULT(1))
-        }
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
             paint(app, hwnd);
@@ -618,6 +593,30 @@ fn paint(app: &AppShared, hwnd: HWND) {
             let _ = DeleteObject(brush.into());
         }
         let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Shows the pointer in the shape the window asked for (`WM_SETCURSOR` in its client area).
+pub(crate) fn show_cursor(cursor: Cursor) {
+    let shape = match cursor {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::Text => IDC_IBEAM,
+        Cursor::Hand => IDC_HAND,
+        Cursor::Move => IDC_SIZEALL,
+        Cursor::Resize => IDC_SIZENWSE,
+        Cursor::ResizeRising => IDC_SIZENESW,
+        Cursor::ResizeHorizontal => IDC_SIZEWE,
+        Cursor::ResizeVertical => IDC_SIZENS,
+        Cursor::Grab | Cursor::Grabbing => IDC_HAND,
+        Cursor::Crosshair => IDC_CROSS,
+        Cursor::NotAllowed => IDC_NO,
+        Cursor::Copy => IDC_ARROW,
+    };
+    // SAFETY: a shared system cursor.
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, shape) {
+            SetCursor(Some(HCURSOR(cursor.0)));
+        }
     }
 }
 
@@ -825,9 +824,9 @@ impl Surface {
         self.app().background.set(color);
     }
 
-    /// Sets cursor.
+    /// The pointer's shape over the window, any kind of window.
     pub fn set_cursor(&self, cursor: Cursor) {
-        self.app().cursor.set(cursor);
+        self.shared.cursor.set(cursor);
     }
 
     /// Dark or light window frame (DWM), and the 1 px border's colour on Windows 11.

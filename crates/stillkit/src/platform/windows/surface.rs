@@ -182,6 +182,8 @@ pub(crate) struct Shared {
     id: SurfaceId,
     /// App windows only.
     pub(crate) app: Option<crate::app_window::AppShared>,
+    /// The pointer's shape over the window ([`Surface::set_cursor`]).
+    pub(crate) cursor: Cell<crate::Cursor>,
     activate: bool,
     no_activate: Cell<bool>,
     normally_no_activate: bool,
@@ -447,6 +449,7 @@ impl Surface {
         let shared = Rc::new(Shared {
             id,
             app,
+            cursor: Cell::new(crate::Cursor::Arrow),
             activate,
             no_activate: Cell::new(false),
             normally_no_activate: matches!(kind, Kind::Popup { activate: false }),
@@ -1416,6 +1419,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             super::glass::system().follow(hwnd);
         }
     }
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+        && (lparam.0 & 0xffff) as u32 == windows::Win32::UI::WindowsAndMessaging::HTCLIENT
+    {
+        crate::app_window::show_cursor(shared.cursor.get());
+        return LRESULT(1);
+    }
     let id = shared.id;
     if let Some(app) = &shared.app
         && let Some(result) = crate::app_window::message(id, app, hwnd, msg, wparam, lparam)
@@ -1909,6 +1918,31 @@ mod tests {
         let (at, read) = unsafe { super::dropped_files(drop) }.expect("shell32's drop functions");
         assert_eq!((at.x, at.y), (12, 34));
         assert_eq!(read, paths.map(std::path::PathBuf::from));
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    /// The hidden window is asked for its pointer as Windows asks when the mouse is over it.
+    #[test]
+    fn every_kind_of_window_shows_the_pointer_shape_it_set() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursor, HTCLIENT, IDC_CROSS, SendMessageW, WM_SETCURSOR};
+        for kind in [Kind::Popup { activate: false }, Kind::App { min: (100, 100) }] {
+            let surface = Surface::new(kind, "pointer test", Role::Window).unwrap();
+            surface.set_cursor(crate::Cursor::Crosshair);
+            // SAFETY: a message to our own window; its cursor is this thread's own state.
+            let (answer, shown, cross) = unsafe {
+                let hwnd = surface.hwnd();
+                (
+                    SendMessageW(hwnd, WM_SETCURSOR, Some(WPARAM(hwnd.0 as usize)), Some(LPARAM(HTCLIENT as isize))),
+                    GetCursor(),
+                    LoadCursorW(None, IDC_CROSS).unwrap(),
+                )
+            };
+            assert_eq!((answer.0, shown), (1, cross));
+        }
     }
 }
 
