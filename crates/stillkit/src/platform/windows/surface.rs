@@ -1426,6 +1426,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(1);
     }
     let id = shared.id;
+    // Alt+F4 or another program: the owner decides, as with an app window. Left to Windows, the
+    // window would go and its program run on without it.
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_CLOSE && shared.app.is_none() {
+        push(id, Event::Close);
+        return LRESULT(0);
+    }
     if let Some(app) = &shared.app
         && let Some(result) = crate::app_window::message(id, app, hwnd, msg, wparam, lparam)
     {
@@ -1922,8 +1928,21 @@ mod tests {
 }
 
 #[cfg(test)]
-mod cursor_tests {
+mod message_tests {
     use super::*;
+
+    #[test]
+    fn a_popup_asked_to_close_says_so_and_stays() {
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_CLOSE};
+        let surface = Surface::new(Kind::Popup { activate: false }, "close test", Role::Window).unwrap();
+        // SAFETY: messages to and questions about our own window.
+        let there = unsafe {
+            SendMessageW(surface.hwnd(), WM_CLOSE, None, None);
+            IsWindow(Some(surface.hwnd())).as_bool()
+        };
+        assert!(there);
+        assert!(std::iter::from_fn(next_event).any(|(id, event)| id == surface.id() && event == Event::Close));
+    }
 
     /// The hidden window is asked for its pointer as Windows asks when the mouse is over it.
     #[test]
