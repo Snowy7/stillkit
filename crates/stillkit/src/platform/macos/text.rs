@@ -127,6 +127,10 @@ impl Text {
         self.capacity = capacity.max(1);
         self.cache.clear();
     }
+    /// Lets the cache hold up to `layouts` strings. Here it takes the room at once.
+    pub fn grow_to(&mut self, layouts: usize) {
+        self.capacity = self.capacity.max(layouts);
+    }
 
     /// Installed families, listed once per thread when first asked.
     fn family_set(&self) -> &HashSet<String> {

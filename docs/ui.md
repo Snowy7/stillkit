@@ -499,7 +499,8 @@ Studio ([studio-ux.md](studio-ux.md)) is the one ordinary app window. What it ad
 - **Clips:** `Op::Clip { rect }` and `Op::Unclip` bracket ops drawn inside a scroll view
   (`PushAxisAlignedClip`); damage treats the clip's rectangle as the bounds.
 - **`Text::set_capacity(layouts)`:** a window with a few hundred labels on screen keeps them all
-  laid out instead of reshaping them every frame.
+  laid out instead of reshaping them every frame. **`Text::grow_to(layouts)`** starts small and
+  takes that room only while a frame shows more text than the cache holds; `el` windows use it.
 - **Controls** (`controls.rs`): immediate-mode controls for app windows. `Palette` is the gray
   token set (dark, light, contrast), `Type` the type ramp (it follows Windows' text size). A frame
   is built by `Builder<A>`, where `A` is the app's action type: each control appends its ops, one

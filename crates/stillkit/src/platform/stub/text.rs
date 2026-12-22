@@ -14,6 +14,10 @@ impl Text {
     pub fn set_capacity(&mut self, _: usize) {
         unimplemented!("text cache")
     }
+    /// Lets the cache grow.
+    pub fn grow_to(&mut self, _: usize) {
+        unimplemented!("text cache")
+    }
     /// Has family.
     pub fn has_family(&self, _: &str) -> bool {
         unimplemented!("font lookup")

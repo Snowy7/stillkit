@@ -136,6 +136,10 @@ impl Text {
         self.capacity = capacity.max(1);
         self.cache.clear();
     }
+    /// Lets the cache hold up to `layouts` strings. Here it takes the room at once.
+    pub fn grow_to(&mut self, layouts: usize) {
+        self.capacity = self.capacity.max(layouts);
+    }
     /// Has family.
     pub fn has_family(&self, name: &str) -> bool {
         self.fonts

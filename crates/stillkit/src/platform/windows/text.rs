@@ -5,7 +5,8 @@
 //! ([`crate::icons`]); bundled TTFs (Lucide, Fluent UI System Icons, N6) will register into a
 //! private collection searched first, with no change to this API.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -59,6 +60,14 @@ pub struct Text {
     clock: u64,
     /// How many layouts to keep ([`MAX_LAYOUTS`] unless the app says otherwise).
     capacity: usize,
+    /// How far the cache may grow by itself ([`Text::grow_to`]).
+    most: usize,
+    /// Hashes of layouts dropped lately. Of the last `missed` strings laid out, `returned` were
+    /// among them: when most are, the window shows more than the cache holds.
+    dropped: HashSet<u64>,
+    missed: usize,
+    returned: usize,
+    hasher: RandomState,
 }
 
 /// A layout costs about 19 KB private (measured, docs/ui.md), so the cache keeps this many and
@@ -70,6 +79,8 @@ impl Text {
     pub fn clear_cache(&mut self) {
         self.layouts.clear();
         self.formats.clear();
+        self.dropped = HashSet::new();
+        (self.missed, self.returned) = (0, 0);
         self.clock = 0;
     }
 
@@ -92,6 +103,11 @@ impl Text {
             layouts: HashMap::new(),
             clock: 0,
             capacity: MAX_LAYOUTS,
+            most: MAX_LAYOUTS,
+            dropped: HashSet::new(),
+            missed: 0,
+            returned: 0,
+            hasher: RandomState::new(),
         })
     }
 
@@ -103,6 +119,13 @@ impl Text {
     /// hundred labels at once (Studio) raises it so a frame never re-shapes its own text.
     pub fn set_capacity(&mut self, layouts: usize) {
         self.capacity = layouts.max(8);
+        self.most = self.capacity;
+    }
+
+    /// Lets the cache grow to `layouts` strings, but only while a window shows more than it
+    /// holds: a small window stays small, and a big one stops re-shaping its text every frame.
+    pub fn grow_to(&mut self, layouts: usize) {
+        self.most = layouts.max(self.capacity);
     }
 
     /// The width and height of `text` in `style`, in device pixels.
@@ -250,6 +273,14 @@ impl Text {
         match self.layouts.get_mut(&key) {
             Some(laid) => laid.used = self.clock,
             None => {
+                self.missed += 1;
+                self.returned += self.dropped.remove(&self.hasher.hash_one(&key)) as usize;
+                if self.missed >= self.capacity {
+                    if self.returned * 2 > self.missed {
+                        self.capacity = (self.capacity * 2).min(self.most);
+                    }
+                    (self.missed, self.returned) = (0, 0);
+                }
                 if self.layouts.len() >= self.capacity {
                     self.evict();
                 }
@@ -265,7 +296,17 @@ impl Text {
         let mut ages: Vec<u64> = self.layouts.values().map(|l| l.used).collect();
         ages.sort_unstable();
         let cutoff = ages[ages.len() / 2];
-        self.layouts.retain(|_, l| l.used > cutoff);
+        let grows = self.capacity < self.most;
+        if self.dropped.len() > self.most * 2 {
+            self.dropped.clear();
+        }
+        self.layouts.retain(|key, l| {
+            let kept = l.used > cutoff;
+            if grows && !kept {
+                self.dropped.insert(self.hasher.hash_one(key));
+            }
+            kept
+        });
     }
 
     fn make(&mut self, text: &str, style: &TextStyle) -> Option<Laid> {
@@ -393,6 +434,38 @@ mod tests {
             2,
             "breaks kept"
         );
+    }
+
+    #[test]
+    fn the_layout_cache_grows_only_while_a_window_needs_it() {
+        let style = TextStyle::new("Segoe UI", 13.0);
+        let frames = |text: &mut Text, labels: usize| {
+            for _ in 0..12 {
+                for i in 0..labels {
+                    text.measure(&format!("Label {i}"), &style);
+                }
+            }
+        };
+        let mut text = Text::new().unwrap();
+        text.grow_to(300);
+        frames(&mut text, 60);
+        assert_eq!(text.capacity, MAX_LAYOUTS, "a small window fits already");
+        // New text all the time, as when a long list scrolls by, isn't a reason to keep more.
+        for i in 0..2_000 {
+            text.measure(&format!("Row {i}"), &style);
+        }
+        assert_eq!(text.capacity, MAX_LAYOUTS);
+        frames(&mut text, 200);
+        assert_eq!(text.capacity, 256);
+        let before = text.clock;
+        frames(&mut text, 200);
+        assert!(
+            text.layouts.values().filter(|l| l.used > before).count() == 200,
+            "all of the window's text is kept"
+        );
+        frames(&mut text, 350);
+        assert_eq!(text.capacity, 300, "never past its limit");
+        assert!(text.layouts.len() <= 300);
     }
 
     #[test]

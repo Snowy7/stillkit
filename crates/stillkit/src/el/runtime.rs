@@ -342,6 +342,9 @@ impl<S: 'static> Runtime<S> {
         size: (u32, u32),
         scale: f32,
     ) -> Result<Self> {
+        let mut ui = Ui::new()?;
+        // A table on a large screen shows several hundred labels.
+        ui.text.grow_to(640);
         let mut runtime = Self {
             #[cfg(feature = "inspect")]
             inspector: None,
@@ -350,7 +353,7 @@ impl<S: 'static> Runtime<S> {
             state,
             view: Box::new(view),
             theme,
-            ui: Ui::new()?,
+            ui,
             scale,
             size,
             background: None,
