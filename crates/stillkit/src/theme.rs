@@ -513,6 +513,15 @@ impl Theme {
         theme
     }
 
+    /// Keeps the accent and what is drawn on it readable over an opaque `surface` that isn't the
+    /// theme's own, such as a colour the person chose.
+    pub fn accent_on(&mut self, surface: Rgba) {
+        let c = &mut self.color;
+        c.accent = readable_accent(c.accent, surface);
+        c.on_accent = on(c.accent);
+        c.accent_wash = c.accent.with_alpha(c.accent_wash.a);
+    }
+
     /// The menu component's tokens (`crate::Menu`), from this theme.
     pub fn tokens(&self) -> crate::Tokens {
         let base = crate::Tokens::default();
@@ -731,11 +740,7 @@ fn palette(spec: &PalettePreset, dark: bool, accent: Rgba) -> Palette {
             ),
         )
     };
-    let on_accent = if contrast(hex(0xFFFFFF, 1.0), accent) >= 3.0 {
-        hex(0xFFFFFF, 1.0)
-    } else {
-        hex(0x111113, 1.0)
-    };
+    let on_accent = on(accent);
     Palette {
         monochrome: spec.monochrome,
         label: ink,
@@ -790,16 +795,25 @@ fn palette(spec: &PalettePreset, dark: bool, accent: Rgba) -> Palette {
     }
 }
 
+/// White or near-black, for text and glyphs on `accent`.
+pub fn on(accent: Rgba) -> Rgba {
+    if contrast(hex(0xFFFFFF, 1.0), accent) >= 3.0 {
+        hex(0xFFFFFF, 1.0)
+    } else {
+        hex(0x111113, 1.0)
+    }
+}
+
 /// `accent`, lightened (on dark) or darkened (on light) until it reaches 3:1 against
 /// `surface`, so an accent glyph or a selected switch reads on either scheme.
-fn readable_accent(accent: Rgba, surface: Rgba) -> Rgba {
+pub fn readable_accent(accent: Rgba, surface: Rgba) -> Rgba {
     let toward = if luminance(surface) < 0.18 {
         hex(0xFFFFFF, 1.0)
     } else {
         hex(0x000000, 1.0)
     };
     let mut c = accent.with_alpha(1.0);
-    for _ in 0..10 {
+    for _ in 0..24 {
         if contrast(c, surface) >= 3.0 {
             break;
         }

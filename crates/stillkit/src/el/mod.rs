@@ -57,6 +57,7 @@ pub use virtualize::{virtual_list, variable_list, VirtualRows};
 mod runtime;
 #[cfg(feature = "inspect")]
 pub use runtime::inspect;
+pub use runtime::fade;
 mod scroll;
 pub mod token;
 

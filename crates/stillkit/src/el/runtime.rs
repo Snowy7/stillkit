@@ -2945,7 +2945,7 @@ fn stroke_arc(f: &mut Frame, center: Point, radius: f32, width: f32, start: f32,
 }
 
 /// Multiplies the alpha of everything `ops` draw by `by`.
-fn fade(ops: &mut [Op], by: f32) {
+pub fn fade(ops: &mut [Op], by: f32) {
     for op in ops {
         match op {
             Op::Gradient { gradient, .. } => gradient.fade(by),
