@@ -368,20 +368,31 @@ fn track<S>(
         .fill(token::FILL);
     n = n.child(fill);
     if thumb {
-        n = n.align(Align::Center).child(
-            el().key(part(key, "thumb"))
-                .motion(token::MOTION_INTERACTIVE)
-                .size(18.)
-                .radius(9.)
-                .fill(token::KNOB),
-        );
+        n = n
+            .align(Align::Center)
+            .child(slider_thumb(key).motion(token::MOTION_INTERACTIVE));
     }
     n = n.child(el().w(0.).grow(1. - value));
     n
 }
+const THUMB: f32 = 18.;
+/// A white thumb is lost on a light surface without an edge of its own.
+fn slider_thumb<S>(key: &Option<Arc<str>>) -> El<S> {
+    let edge = Paint::Theme(|t| {
+        if t.dark() {
+            Rgba::TRANSPARENT
+        } else {
+            t.color.tertiary
+        }
+    });
+    el().key(part(key, "thumb"))
+        .size(THUMB)
+        .radius(THUMB / 2.)
+        .fill(token::KNOB)
+        .border(1., edge)
+}
 /// A thin track for a value that goes both ways: the fill is what it is off the middle.
 fn middle_track<S>(value: f32, key: &Option<Arc<str>>) -> El<S> {
-    const THUMB: f32 = 18.;
     let fill = el::paint(move |f, rect, _| {
         // The thumb's centre travels the track less half a thumb at each end.
         let half = THUMB / 2. * rect.height() / 4.;
@@ -401,7 +412,7 @@ fn middle_track<S>(value: f32, key: &Option<Arc<str>>) -> El<S> {
         .align(Align::Center)
         .child(fill.absolute(0., 0.).w_full().h(4.))
         .child(space(value))
-        .child(el().key(part(key, "thumb")).size(THUMB).radius(THUMB / 2.).fill(token::KNOB))
+        .child(slider_thumb(key))
         .child(space(1. - value))
 }
 /// Slider in 0..=1. `icon` selects the thick Control Center bar.

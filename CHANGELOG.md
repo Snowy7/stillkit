@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A slider's thumb has an edge in light themes, where white on white hid it.
 - Animatable subtree and same-surface backdrop blur, with cached CPU patches and native D2D/Vello GPU filters.
 
 - Optional kit Markdown view with document selection, themed blocks, tables, links and fenced-code copying.
