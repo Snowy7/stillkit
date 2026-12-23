@@ -216,6 +216,8 @@ struct Word {
     stops: usize,
     /// Shaped in one go with the words around it, as it can then be drawn.
     joined: bool,
+    /// Read and drawn from the right: its letters' places fall, the space after it is last.
+    left: bool,
 }
 
 pub(crate) fn words(text: &mut Text, runs: &[Run], base: &TextStyle, line: f32, scale: f32) -> Words {
@@ -257,6 +259,7 @@ pub(crate) fn words(text: &mut Text, runs: &[Run], base: &TextStyle, line: f32, 
                 let to = from + word.len();
                 let stops = out.stops.len();
                 let (mut height, mut baseline) = face;
+                let left = rtl(word).unwrap_or(out.rtl) && whole.is_none();
                 if let Some((_, _, _, xs)) = &whole {
                     let count = word.chars().count();
                     // A line break comes after the last letter shaped.
@@ -264,16 +267,43 @@ pub(crate) fn words(text: &mut Text, runs: &[Run], base: &TextStyle, line: f32, 
                     out.stops.extend(xs.iter().map(|x| x - xs[0]));
                     letters += count;
                 } else if !word.starts_with(['\n', '\r']) {
-                    let (_, h, b, xs) = shape(text, word, style, run.italic);
+                    let (h, b, xs) = alone(text, word, style, run.italic, left);
                     (height, baseline) = (h, b);
                     out.stops.extend(xs);
                 }
-                out.words.push(Word { run: at, from, to, height, baseline, stops, joined: whole.is_some() });
+                out.words.push(Word { run: at, from, to, height, baseline, stops, joined: whole.is_some(), left });
                 from = to;
             }
         }
     }
     out
+}
+
+/// The height, baseline and letters' places of a word drawn by itself: its ink from zero, then
+/// the space after it, whichever way it is read.
+fn alone(text: &mut Text, word: &str, style: &TextStyle, italic: bool, left: bool) -> (f32, f32, Vec<f32>) {
+    let shape = crate::platform::current::caret::attributed;
+    let ink = word.trim_end();
+    if ink.is_empty() {
+        let (_, height, baseline, xs) = shape(text, word, style, italic);
+        return (height, baseline, xs);
+    }
+    let (width, height, baseline, mut xs) = shape(text, &marked(ink, left), style, italic);
+    if left {
+        // The marks around it have places too.
+        xs.remove(0);
+        xs.truncate(ink.chars().count());
+        xs.push(width);
+    }
+    if ink.len() < word.len() {
+        xs.push(width + shape(text, &word[ink.len()..], style, italic).0);
+    }
+    (height, baseline, xs)
+}
+
+/// `word` as it is drawn: between marks that say to read it from the right if `left`.
+fn marked(word: &str, left: bool) -> std::borrow::Cow<'_, str> {
+    if left { format!("\u{202b}{word}\u{202c}").into() } else { word.into() }
 }
 
 /// Sets `words` of `runs` into lines `width` wide.
@@ -319,7 +349,7 @@ pub(crate) fn layout(text: &mut Text, words: &Words, runs: &[Run], width: f32) -
             continue;
         }
         let xs = &words.stops[word.stops..word.stops + label.chars().count() + 1];
-        let parts = if xs[xs.len() - 1] > width.max(1.0) { broken(label, xs, width, x) } else { vec![(0..label.len(), 0..xs.len() - 1)] };
+        let parts = if xs[xs.len() - 1] > width.max(1.0) { broken(label, xs, word.left, width, x) } else { vec![(0..label.len(), 0..xs.len() - 1)] };
         for (bytes, letters) in parts {
             let part = &label[bytes.clone()];
             let (mut height, mut baseline) = (word.height, word.baseline);
@@ -327,10 +357,10 @@ pub(crate) fn layout(text: &mut Text, words: &Words, runs: &[Run], width: f32) -
             let mut xs = &xs[letters.start..=letters.end];
             if !word.joined && part.len() < label.len() {
                 // Shaped as it will be drawn, so letters keep joining inside each part.
-                (_, height, baseline, own) = crate::platform::current::caret::attributed(text, part, &words.styles[word.run], run.italic);
+                (height, baseline, own) = alone(text, part, &words.styles[word.run], run.italic, word.left);
                 xs = &own;
             }
-            // A word read from the right starts at its end, so its first letter isn't at zero.
+            // What was shaped alone starts at zero, though maybe not with its first letter.
             let zero = if word.joined { xs[0] } else { 0.0 };
             let w = xs[xs.len() - 1] - zero;
             if x > 0.0 && x + w > width && !part.chars().all(char::is_whitespace) {
@@ -404,7 +434,9 @@ fn rtl(text: &str) -> Option<bool> {
 }
 
 /// Puts the words of every line in the order they are read, for paragraphs that are, or hold,
-/// right-to-left text. The shaper has set each word itself; this places the words.
+/// right-to-left text. The shaper has set each word itself; this places the words, and the
+/// space after each: between two words read the same way it goes with them, between others
+/// with the paragraph.
 fn arrange(out: &mut Layout) {
     let base = out.rtl;
     if !base && !out.fragments.iter().any(|f| rtl(&f.run.text) == Some(true)) {
@@ -420,56 +452,87 @@ fn arrange(out: &mut Layout) {
         }
         // A number or a sign goes with the words around it, or with the paragraph.
         let own: Vec<Option<bool>> = words.iter().map(|w| rtl(&w.run.text)).collect();
-        let mut runs: Vec<(bool, Vec<usize>)> = Vec::new();
+        let left: Vec<bool> = (0..count)
+            .map(|i| {
+                own[i].unwrap_or_else(|| {
+                    let before = own[..i].iter().rev().find_map(|d| *d);
+                    let after = own[i + 1..].iter().find_map(|d| *d);
+                    if before == after { before.unwrap_or(base) } else { base }
+                })
+            })
+            .collect();
+        let space_left = |i: usize| if left.get(i + 1) == Some(&left[i]) { left[i] } else { base };
+        // Where each word's letters are among the line's, and how wide its ink is.
+        let mut letters = Vec::with_capacity(count);
+        let mut at = 1;
+        for word in words.iter() {
+            let ink = word.run.text.trim_end().chars().count();
+            let all = word.run.text.chars().count();
+            let wide = if ink == all { word.rect.width() } else { line.stops[at + ink].1 - word.rect.left };
+            letters.push((at, ink, all, if ink == 0 { 0.0 } else { wide }));
+            at += all + 1;
+        }
+        // Words (`false`) and spaces (`true`) in the order they are read, by direction.
+        let mut runs: Vec<(bool, Vec<(usize, bool)>)> = Vec::new();
         for i in 0..count {
-            let direction = own[i].unwrap_or_else(|| {
-                let before = own[..i].iter().rev().find_map(|d| *d);
-                let after = own[i + 1..].iter().find_map(|d| *d);
-                if before == after { before.unwrap_or(base) } else { base }
-            });
-            match runs.last_mut() {
-                Some((same, run)) if *same == direction => run.push(i),
-                _ => runs.push((direction, vec![i])),
+            for (space, direction) in [(false, left[i]), (true, space_left(i))] {
+                match runs.last_mut() {
+                    Some((same, run)) if *same == direction => run.push((i, space)),
+                    _ => runs.push((direction, vec![(i, space)])),
+                }
             }
         }
         if base {
             runs.reverse();
         }
         let mut x = 0.0;
-        let mut moved = vec![0.0; count];
+        let mut places = vec![[0.0; 2]; count];
         for (direction, mut run) in runs {
             if direction {
                 run.reverse();
             }
-            for i in run {
-                let word = &mut words[i];
-                let w = word.rect.width();
-                moved[i] = x - word.rect.left;
-                word.rect = Rect::new(x, word.rect.top, w, word.rect.height());
-                x += w;
+            for (i, space) in run {
+                places[i][usize::from(space)] = x;
+                x += if space { words[i].rect.width() - letters[i].3 } else { letters[i].3 };
             }
         }
-        // Each word left its characters' places and its own end; the line begins with one more.
-        let mut at = 1;
         for (i, word) in words.iter_mut().enumerate() {
-            let places = word.run.text.chars().count() + 1;
-            for stop in line.stops.iter_mut().skip(at).take(places) {
-                stop.1 += moved[i];
+            let (at, ink, all, wide) = letters[i];
+            let ([word_x, space_x], space) = (places[i], word.rect.width() - wide);
+            for stop in &mut line.stops[at..at + ink] {
+                stop.1 += word_x - word.rect.left;
             }
-            at += places;
-            if own[i].unwrap_or(base) && base || own[i] == Some(true) {
-                // Inside these marks the space after a word is on its left, as it should be.
-                word.run.text = format!("\u{202b}{}\u{202c}", word.run.text).into();
+            // Before the space, and past it: its far side is the one the reading comes to last.
+            let ends = if space_left(i) { [space_x + space, space_x] } else { [space_x, space_x + space] };
+            if ink < all {
+                for n in 0..=all - ink {
+                    line.stops[at + ink + n].1 = ends[0] + (ends[1] - ends[0]) * n as f32 / (all - ink) as f32;
+                }
+            } else {
+                line.stops[at + all].1 = if left[i] { word_x } else { word_x + wide };
+            }
+            // Marks from the right are for words read so, and for signs in such a paragraph.
+            let marks = own[i].unwrap_or(base);
+            if ink < all && ink > 0 && space_left(i) == left[i] && marks == left[i] {
+                // The space is next to its word: drawn, underlined and pressed with it.
+                word.rect = Rect::new(word_x.min(space_x), word.rect.top, word.rect.width(), word.rect.height());
+                word.run.text = marked(&word.run.text, marks).into();
+            } else {
+                let at = if ink == 0 { space_x } else { word_x };
+                let width = if ink == 0 { space } else { wide };
+                word.rect = Rect::new(at, word.rect.top, width, word.rect.height());
+                word.run.text = marked(word.run.text.trim_end(), marks).into();
             }
         }
-        if let Some(start) = line.stops.get(1).map(|s| s.1) {
-            line.stops[0].1 = start;
-        }
+        // A line starts and ends at its own edges, whatever word is there: it is as wide as that.
+        let ends = if base { [x, 0.0] } else { [0.0, x] };
+        line.stops[0].1 = ends[0];
         if let Some(end) = line.stops.last_mut() {
-            end.1 = if base { 0.0 } else { x };
+            end.1 = ends[1];
         }
     }
 }
+
 pub(crate) fn paint(
     layout: &Layout,
     rect: Rect,
@@ -573,20 +636,19 @@ fn pieces(text: &str) -> Vec<&str> {
     }
     out
 }
+
 /// The parts of a word wider than a line, as their bytes and letters: each as long as fits.
 /// `xs` are its letters' places, `used` how far the line it starts on is taken.
-fn broken(word: &str, xs: &[f32], width: f32, used: f32) -> Vec<(Range<usize>, Range<usize>)> {
-    let whole = xs[xs.len() - 1];
-    // A word read from the right has its first letter at its far end.
-    let backwards = xs.len() > 2 && xs[0] > xs[xs.len() - 2];
-    let end = if backwards { 0.0 } else { whole };
-    let place = |letter: usize| if letter + 1 == xs.len() { end } else { xs[letter] };
+fn broken(word: &str, xs: &[f32], left: bool, width: f32, used: f32) -> Vec<(Range<usize>, Range<usize>)> {
+    let ink = word.trim_end().chars().count();
+    // How far a reader has come at each letter.
+    let place = |letter: usize| if left && letter < ink { xs[ink] - xs[letter] } else { xs[letter] };
     let mut out = Vec::new();
     let (mut start, mut previous) = ((0, 0), (0, 0));
     let mut used = used;
     for (at, grapheme) in word.grapheme_indices(true) {
         let here = (at + grapheme.len(), previous.1 + grapheme.chars().count());
-        let advance = (place(here.1) - place(start.1)).abs();
+        let advance = place(here.1) - place(start.1);
         if at == 0 && advance > width - used {
             used = 0.0;
         }
@@ -623,6 +685,47 @@ mod tests {
         for f in out.fragments.iter().filter(|f| f.run.text.starts_with('\u{202b}')) {
             let edges = crate::platform::current::caret::attributed(&mut text, &f.run.text, &f.style, false).3;
             assert!((edges[1] - f.rect.width()).abs() < 1.0, "{:?} {:?}", f.run.text, f.rect);
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_space_stands_between_its_words_whichever_way_they_are_read() {
+        let mut text = Text::new().unwrap();
+        let base = TextStyle::new("Segoe UI", 16.0);
+        let space = text.measure("a b", &base).0 - text.measure("ab", &base).0;
+        // Where the ink of each word is, from the left: its letters alone, without the space.
+        let mut set = |line: &str, width: f32| {
+            let runs = [Run::new(line)];
+            let shaped = words(&mut text, &runs, &base, 24.0, 1.0);
+            let out = layout(&mut text, &shaped, &runs, width);
+            let mut ink: Vec<(usize, f32, f32)> = Vec::new();
+            for f in &out.fragments {
+                let word = f.run.text.trim_matches(['\u{202b}', '\u{202c}']);
+                let gap = if word.trim_end().len() < word.len() { space } else { 0.0 };
+                let from_right = f.run.text.starts_with('\u{202b}');
+                let (left, right) = (f.rect.left, f.rect.right);
+                ink.push((f.line, left + if from_right { gap } else { 0.0 }, right - if from_right { 0.0 } else { gap }));
+            }
+            ink.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
+            (out, ink)
+        };
+        for line in ["وبعض English words في آخر", "with عربي inside it", "one عربي هنا two 42 ثم 7 three"] {
+            let (_, ink) = set(line, 1000.0);
+            assert_eq!(ink.len(), line.split(' ').count());
+            for pair in ink.windows(2) {
+                assert!((pair[1].1 - pair[0].2 - space).abs() < 1.0, "{line:?}: {pair:?}");
+            }
+        }
+        // Every line is as wide as the words on it, so none is drawn past its edge.
+        for (line, width) in [("هذه الصفحة الصفحة.", 70.0), ("وبعض English words في الوسط", 110.0), ("with عربي inside it", 60.0)] {
+            let (out, ink) = set(line, width);
+            assert!(out.shape.lines.len() > 1);
+            for (n, line) in out.shape.lines.iter().enumerate() {
+                let wide = line.stops.iter().map(|s| s.1).fold(0.0, f32::max);
+                let last = ink.iter().rfind(|w| w.0 == n).unwrap();
+                assert!((0.0..=space + 1.0).contains(&(wide - last.2)), "{last:?} on a line {wide} wide");
+                assert!(line.stops.iter().all(|s| s.1 >= 0.0));
+            }
         }
     }
     #[cfg(windows)]

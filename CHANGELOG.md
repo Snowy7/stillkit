@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Where Arabic or Hebrew meets words read from the left, the space between them stands between them, and no word is drawn past the edge of its line.
 - Page Up, Page Down, Home, End and Space scroll the window's largest scroll view when nothing else takes them, also after a click on words. End reaches the end of a list whose row heights were still guesses.
 - App windows copy the pixels a scroll moved and draw only what came into view.
 - Attributed text is shaped once per run and wrapped by arithmetic, instead of shaping every word at every width a layout tries. Neighbouring words of a run draw as one piece, an unchanged paragraph keeps its shape across view runs, and italic text has cached layouts of its own.
