@@ -128,7 +128,7 @@ impl<S> Runtime<S> {
                 Some(l.rect.width()),
             );
             d.rich = (!runs.is_empty()).then(|| super::super::rich::layout(&mut self.ui.text, runs, &style, line, self.scale, l.rect.width()));
-            if let Some(rich) = &d.rich { d.field.shape = rich.shape.clone(); d.field.look.as_mut().expect("rich look").line = rich.shape.line; }
+            if let Some(rich) = &d.rich { d.field.shape = rich.shape.clone(); d.field.look.as_mut().expect("rich look").line = rich.shape.line; d.align = rich.align(d.align); }
             d.field.shape.lines.truncate(wrap.unwrap_or(usize::MAX));
         }
         self.display.retain(|id, _| seen.contains(id));
@@ -414,7 +414,7 @@ pub(super) fn paint(f: &mut Frame, d: &Display, rect: Rect, ink: Rgba) {
             ops.push(Op::Fill { rect: super::super::rich::bounds(rich, fragment, rect, d.align), radius: 2.0,
                 color: if hot { f.theme.color.hover } else { Rgba::TRANSPARENT } });
         }
-        ops.extend(super::super::rich::paint(rich, rect, ink, token::ACCENT.resolve(f.theme), token::FILL.resolve(f.theme), d.align));
+        ops.extend(super::super::rich::paint(rich, rect, ink, f.theme, d.align));
         for fragment in rich.fragments.iter().filter(|f| f.run.link.is_some()) {
             let bounds = super::super::rich::bounds(rich, fragment, rect, d.align).intersect(rect);
             if bounds.width() <= 0.0 || bounds.height() <= 0.0 { continue; }

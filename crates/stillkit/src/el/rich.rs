@@ -1,10 +1,10 @@
 //! Attributed display text. Runs retain plain text for document selection and copying.
 use super::{
     El,
-    element::What,
+    element::{Paint, What},
     field::{Line, Shape},
 };
-use crate::{Op, Point, Rect, Rgba, Text, TextStyle};
+use crate::{Op, Point, Rect, Rgba, Text, TextStyle, Theme};
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -22,7 +22,9 @@ pub struct Run {
     /// Strikethrough decoration.
     pub strike: bool,
     /// Explicit ink; otherwise inherits the element's colour.
-    pub color: Option<Rgba>,
+    pub color: Option<Paint>,
+    /// What is behind the words, as a highlighter leaves it.
+    pub marker: Option<Paint>,
     /// Explicit font family.
     pub family: Option<Arc<str>>,
     /// Font size in design pixels.
@@ -42,6 +44,7 @@ impl Run {
             underline: false,
             strike: false,
             color: None,
+            marker: None,
             family: None,
             size: None,
             code: false,
@@ -85,8 +88,13 @@ impl Run {
         self
     }
     /// Sets an explicit foreground colour.
-    pub fn color(mut self, color: Rgba) -> Self {
-        self.color = Some(color);
+    pub fn color(mut self, color: impl Into<Paint>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+    /// Marks the words with a colour behind them.
+    pub fn marker(mut self, color: impl Into<Paint>) -> Self {
+        self.marker = Some(color.into());
         self
     }
     /// Sets an installed font family.
@@ -166,6 +174,19 @@ pub(crate) struct Fragment {
 pub(crate) struct Layout {
     pub shape: Shape,
     pub fragments: Vec<Fragment>,
+    /// The paragraph reads right to left: its lines start at the right edge.
+    pub rtl: bool,
+}
+impl Layout {
+    /// Where its lines sit for an element aligned `align`.
+    pub fn align(&self, align: super::element::TextAlign) -> super::element::TextAlign {
+        use super::element::TextAlign::{End, Start};
+        match align {
+            Start if self.rtl => End,
+            End if self.rtl => Start,
+            other => other,
+        }
+    }
 }
 /// Shapes contiguous word pieces through the platform's native shaper.
 pub(crate) fn layout(
@@ -195,6 +216,7 @@ pub(crate) fn layout(
             line,
         },
         fragments: Vec::new(),
+        rtl: runs.iter().find_map(|run| rtl(&run.text)).unwrap_or(false),
     };
     let (mut x, mut y, mut offset, mut start) = (0.0, 0.0, 0, 0);
     let mut stops = vec![(0, 0.0)];
@@ -273,30 +295,129 @@ pub(crate) fn layout(
         stops,
         drawn: drawn.into(),
     });
+    arrange(&mut out);
     out
+}
+
+/// The direction of a text's first letter that has one, right to left being `true`.
+fn rtl(text: &str) -> Option<bool> {
+    text.chars().find_map(|c| match c {
+        '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => None,
+        '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}'
+        | '\u{1e800}'..='\u{1efff}' => Some(true),
+        c => c.is_alphabetic().then_some(false),
+    })
+}
+
+/// Puts the words of every line in the order they are read, for paragraphs that are, or hold,
+/// right-to-left text. The shaper has set each word itself; this places the words.
+fn arrange(out: &mut Layout) {
+    let base = out.rtl;
+    if !base && !out.fragments.iter().any(|f| rtl(&f.run.text) == Some(true)) {
+        return;
+    }
+    let mut first = 0;
+    for (n, line) in out.shape.lines.iter_mut().enumerate() {
+        let count = out.fragments[first..].iter().take_while(|f| f.line == n).count();
+        let words = &mut out.fragments[first..first + count];
+        first += count;
+        if words.is_empty() {
+            continue;
+        }
+        // A number or a sign goes with the words around it, or with the paragraph.
+        let own: Vec<Option<bool>> = words.iter().map(|w| rtl(&w.run.text)).collect();
+        let mut runs: Vec<(bool, Vec<usize>)> = Vec::new();
+        for i in 0..count {
+            let direction = own[i].unwrap_or_else(|| {
+                let before = own[..i].iter().rev().find_map(|d| *d);
+                let after = own[i + 1..].iter().find_map(|d| *d);
+                if before == after { before.unwrap_or(base) } else { base }
+            });
+            match runs.last_mut() {
+                Some((same, run)) if *same == direction => run.push(i),
+                _ => runs.push((direction, vec![i])),
+            }
+        }
+        if base {
+            runs.reverse();
+        }
+        let mut x = 0.0;
+        let mut moved = vec![0.0; count];
+        for (direction, mut run) in runs {
+            if direction {
+                run.reverse();
+            }
+            for i in run {
+                let word = &mut words[i];
+                let w = word.rect.width();
+                moved[i] = x - word.rect.left;
+                word.rect = Rect::new(x, word.rect.top, w, word.rect.height());
+                x += w;
+            }
+        }
+        // Each word left its characters' places and its own end; the line begins with one more.
+        let mut at = 1;
+        for (i, word) in words.iter_mut().enumerate() {
+            let places = word.run.text.chars().count() + 1;
+            for stop in line.stops.iter_mut().skip(at).take(places) {
+                stop.1 += moved[i];
+            }
+            at += places;
+            if own[i].unwrap_or(base) && base || own[i] == Some(true) {
+                // Inside these marks the space after a word is on its left, as it should be.
+                word.run.text = format!("\u{202b}{}\u{202c}", word.run.text).into();
+            }
+        }
+        if let Some(start) = line.stops.get(1).map(|s| s.1) {
+            line.stops[0].1 = start;
+        }
+        if let Some(end) = line.stops.last_mut() {
+            end.1 = if base { 0.0 } else { x };
+        }
+    }
 }
 pub(crate) fn paint(
     layout: &Layout,
     rect: Rect,
     ink: Rgba,
-    accent: Rgba,
-    background: Rgba,
+    theme: &Theme,
     align: super::element::TextAlign,
 ) -> Vec<Op> {
+    let accent = super::token::ACCENT.resolve(theme);
     let mut ops = Vec::new();
+    // Code and marked words have one chip per line and run, not one per word.
+    let mut chip: Option<(usize, usize, Rect, Paint)> = None;
+    let fill = |ops: &mut Vec<Op>, chip: Option<(usize, usize, Rect, Paint)>| {
+        if let Some((_, _, rect, paint)) = chip {
+            ops.push(Op::Fill {
+                rect,
+                radius: (rect.height() * 0.22).round(),
+                color: paint.resolve(theme),
+            });
+        }
+    };
+    for fragment in &layout.fragments {
+        let Some(paint) = fragment.run.marker.or(fragment.run.code.then_some(super::token::FILL)) else {
+            continue;
+        };
+        let r = bounds(layout, fragment, rect, align);
+        match &mut chip {
+            Some((source, line, all, _)) if *source == fragment.source && *line == fragment.line => {
+                all.left = all.left.min(r.left);
+                all.right = all.right.max(r.right);
+            }
+            _ => fill(&mut ops, chip.replace((fragment.source, fragment.line, r, paint))),
+        }
+    }
+    fill(&mut ops, chip);
     for fragment in &layout.fragments {
         let run = &fragment.run;
         let rect = bounds(layout, fragment, rect, align);
-        let color = run
-            .color
-            .unwrap_or(if run.link.is_some() { accent } else { ink });
-        if run.code {
-            ops.push(Op::Fill {
-                rect,
-                radius: 2.0,
-                color: background,
-            });
-        }
+        let color = match run.color {
+            Some(color) => color.resolve(theme),
+            None if run.link.is_some() => accent,
+            None => ink,
+        };
         ops.push(Op::Emphasis {
             rect,
             text: run.text.clone(),
@@ -305,7 +426,8 @@ pub(crate) fn paint(
             italic: run.italic,
             strike: run.strike,
         });
-        if run.underline || run.link.is_some() {
+        // A link in a colour of its own needs no line to be told from the words around it.
+        if run.underline || run.link.is_some() && run.color.is_none() {
             ops.push(Op::Line {
                 from: Point::new(rect.left, rect.bottom - 1.0),
                 to: Point::new(rect.right, rect.bottom - 1.0),
@@ -396,6 +518,24 @@ fn break_word<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn right_to_left_words_read_from_the_right_with_foreign_words_in_order() {
+        let mut text = Text::new().unwrap();
+        let base = TextStyle::new("Segoe UI", 16.0);
+        let runs = [Run::new("افتح "), Run::new("Glaze Notes ").bold(), Run::new("الآن")];
+        let out = layout(&mut text, &runs, &base, 24.0, 1.0, 1000.0);
+        assert!(out.rtl);
+        let left: Vec<f32> = out.fragments.iter().map(|f| f.rect.left).collect();
+        // Read from the right: the first word, the English words left to right, the last word.
+        assert!(left[0] > left[2] && left[2] > left[1] && left[1] > left[3], "{left:?}");
+        assert_eq!(out.shape.lines[0].stops.last().unwrap().1, 0.0);
+        // Every word is drawn inside its own place, its first letter at the right end of it.
+        for f in out.fragments.iter().filter(|f| f.run.text.starts_with('\u{202b}')) {
+            let edges = crate::platform::current::caret::attributed(&mut text, &f.run.text, &f.style, false).3;
+            assert!((edges[1] - f.rect.width()).abs() < 1.0, "{:?} {:?}", f.run.text, f.rect);
+        }
+    }
     #[test]
     fn punctuation_stays_attached_and_hard_breaks_keep_their_offsets() {
         assert_eq!(

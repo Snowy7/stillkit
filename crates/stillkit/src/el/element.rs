@@ -40,7 +40,7 @@ impl From<f32> for Len {
 }
 
 /// A solid colour, theme colour or native gradient for an element's fill and border.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum Paint {
     /// Rgba.
     Rgba(Rgba),
@@ -75,6 +75,19 @@ impl Paint {
             Self::Linear { stops, angle } => Some(crate::paint::Gradient::new(stops, Some(angle))),
             Self::Radial { stops } => Some(crate::paint::Gradient::new(stops, None)),
             _ => None,
+        }
+    }
+}
+
+/// Whether two paints are the same one: the same colour, or read from the theme the same way.
+impl PartialEq for Paint {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Rgba(a), Self::Rgba(b)) => a == b,
+            (Self::Theme(a), Self::Theme(b)) => std::ptr::fn_addr_eq(a, b),
+            (Self::Linear { stops, angle }, Self::Linear { stops: other, angle: turned }) => stops == other && angle == turned,
+            (Self::Radial { stops }, Self::Radial { stops: other }) => stops == other,
+            _ => false,
         }
     }
 }
@@ -552,6 +565,8 @@ pub struct Face {
     pub(crate) weight: Option<u16>,
     /// Design px.
     pub(crate) size: Option<f32>,
+    /// Lines this many text sizes apart, instead of the role's distance.
+    pub(crate) leading: Option<f32>,
     pub(crate) align: TextAlign,
 }
 
@@ -562,6 +577,7 @@ impl Default for Face {
             family: None,
             weight: None,
             size: None,
+            leading: None,
             align: TextAlign::Start,
         }
     }
@@ -590,6 +606,9 @@ impl Face {
     /// The baseline-to-baseline distance in device px: the role's, scaled with the size.
     pub(crate) fn line(&self, theme: &Theme, s: f32) -> f32 {
         let font = theme.font.font(self.role);
+        if let Some(leading) = self.leading {
+            return (self.size.unwrap_or(font.size) * leading * s).round();
+        }
         match self.size {
             Some(size) => (font.line * size / font.size.max(1.0) * s).round(),
             None => theme.font.line(self.role, s),
@@ -1664,6 +1683,15 @@ impl<S> El<S> {
     pub fn text_size(mut self, size: f32) -> Self {
         if let Some(face) = self.face_mut() {
             face.size = Some(size.max(1.0));
+        }
+        self
+    }
+
+    /// Sets lines `sizes` text sizes apart (1.5 reads well in paragraphs) instead of the
+    /// role's own distance.
+    pub fn leading(mut self, sizes: f32) -> Self {
+        if let Some(face) = self.face_mut() {
+            face.leading = Some(sizes.max(1.0));
         }
         self
     }

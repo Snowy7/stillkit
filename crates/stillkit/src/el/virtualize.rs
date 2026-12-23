@@ -211,6 +211,11 @@ impl VirtualRows {
             }
         }
     }
+    /// The row at the top of the view.
+    pub fn top(&self) -> usize {
+        let m = self.0.borrow();
+        m.at(m.offset)
+    }
     /// Reveals a key on the next app update, even when its element is not built.
     pub fn reveal(&self, key: impl Into<Key>) {
         self.0.borrow_mut().pending = Some(key.into());

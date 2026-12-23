@@ -2,6 +2,9 @@
 use crate::*;
 use stillkit::el::{Axis, KeyCode, PointerPhase};
 
+/// Quiet until pointed at: a strip has too many buttons for each to have a surface.
+const CLEAR: Rgba = Rgba::new(0., 0., 0., 0.);
+
 /// One document in a tab strip.
 #[derive(Clone)]
 pub struct Tab {
@@ -114,9 +117,11 @@ impl<S: 'static> TabStrip<S> {
         let ids: Vec<_> = tabs.iter().map(|t| t.id.clone()).collect();
         let current = ids.iter().position(|id| *id == selected).unwrap_or(0);
         let count = tabs.len();
+        // As wide as its tabs, so the button for another one follows the last; narrower when
+        // there is no room.
         let mut rail = row()
             .min_w(0.)
-            .grow(1.)
+            .gap(2.)
             .scroll(Axis::Horizontal)
             .role(Role::TabList)
             .label("Documents")
@@ -129,7 +134,7 @@ impl<S: 'static> TabStrip<S> {
             let mut item = row()
                 .key(tab_key.clone())
                 .w(170.)
-                .min_w(170.)
+                .min_w(112.)
                 .h(token::CONTROL)
                 .pad_x(10.)
                 .gap(token::ITEM)
@@ -143,16 +148,15 @@ impl<S: 'static> TabStrip<S> {
                 } else {
                     "Saved"
                 })
-                .selected(id == selected)
-                .fill(if id == selected {
-                    token::CARD
-                } else {
-                    token::WELL
-                });
+                .selected(id == selected);
+            if id == selected {
+                item = item.fill(token::FILL);
+            }
             if let Some(glyph) = tab.icon {
                 item = item.child(icon(glyph).size(token::ICON).color(SECONDARY));
             }
-            item = item.child(text(tab.title.clone()).min_w(0.).grow(1.).color(LABEL));
+            let ink = if id == selected { LABEL } else { SECONDARY };
+            item = item.child(text(tab.title.clone()).min_w(0.).grow(1.).color(ink));
             if tab.dirty {
                 item = item.child(el().size(6.).radius(3.).fill(token::ACCENT));
             }
@@ -162,6 +166,7 @@ impl<S: 'static> TabStrip<S> {
                     IconButton::new(Icon::Close, format!("Close {}", tab.title))
                         .on_press(move |s| f(s, TabEvent::Close(close_id.clone())))
                         .build()
+                        .fill(CLEAR)
                         .size(22.),
                 );
             }
@@ -185,7 +190,7 @@ impl<S: 'static> TabStrip<S> {
                     PointerPhase::Down => access(s).drag = Some(drag_id.clone()),
                     PointerPhase::Move if access(s).drag.as_ref() == Some(&drag_id) => {
                         // Reorder across the centre of the next slot; the app rebuilds the order.
-                        let shift = (e.local.x / 170.).floor() as isize;
+                        let shift = (e.local.x / e.size.0.max(1.)).floor() as isize;
                         let to = (index as isize + shift).clamp(0, count.saturating_sub(1) as isize)
                             as usize;
                         if to != index && e.local.y >= -24. && e.local.y <= e.size.1 + 24. {
@@ -248,15 +253,17 @@ impl<S: 'static> TabStrip<S> {
                 IconButton::new(Icon::Add, "New tab")
                     .key(format!("{key}/new"))
                     .on_press(move |s| event(s, TabEvent::New))
-                    .build(),
+                    .build()
+                    .fill(CLEAR),
             )
-            .child(
+            .children((count > 1).then(|| {
                 IconButton::new(Icon::ChevronDown, "All tabs")
                     .key(format!("{key}/overflow"))
                     .on_press(move |s| access(s).menu = !access(s).menu)
                     .build()
-                    .overlay(menu.overlay().open(state.menu)),
-            )
+                    .fill(CLEAR)
+                    .overlay(menu.overlay().open(state.menu))
+            }))
     }
 }
 
