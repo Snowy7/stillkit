@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `El::windowed` marks an element that a child window of the host's covers: menus, popovers and tooltips that touch it open above it.
+- `Runtime::draw_region` draws a part of a view on a Direct2D target, such as a page for a printer, where text stays text.
 - `platform::windows::host::on_wait` tells an app when its thread waits for messages, so it can notice a freeze.
 - A slider's thumb has an edge in light themes, where white on white hid it.
 - Animatable subtree and same-surface backdrop blur, with cached CPU patches and native D2D/Vello GPU filters.

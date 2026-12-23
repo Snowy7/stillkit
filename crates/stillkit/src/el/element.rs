@@ -846,6 +846,8 @@ pub struct El<S> {
     pub(crate) virt: Option<super::virtualize::Virt>,
     /// Draws no focus ring of its own ([`El::focus_ring`]).
     pub(crate) quiet: bool,
+    /// A window of the host's covers it ([`El::windowed`]).
+    pub(crate) windowed: bool,
     pub(crate) selectable: bool,
     pub(crate) on_link: Option<LinkHandler<S>>,
     pub(crate) children: Vec<El<S>>,
@@ -894,6 +896,7 @@ fn new<S>(what: What) -> El<S> {
         virt: None,
         cascade: false,
         quiet: false,
+        windowed: false,
         selectable: false,
         on_link: None,
         children: Vec::new(),
@@ -1577,6 +1580,14 @@ impl<S> El<S> {
     /// Focus, Tab order and assistive technology are unchanged.
     pub fn focus_ring(mut self, on: bool) -> Self {
         self.quiet = !on;
+        self
+    }
+
+    /// A child window of the host's own, such as an editor control, covers this element. Nothing
+    /// drawn here can be seen over it, so menus, popovers and tooltips that would touch it open
+    /// in windows of their own ([`Runtime::popups`](super::Runtime::popups)).
+    pub fn windowed(mut self) -> Self {
+        self.windowed = true;
         self
     }
 

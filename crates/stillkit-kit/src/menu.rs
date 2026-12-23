@@ -110,7 +110,9 @@ impl<S: 'static> MenuItem<S> {
             node = node.checked(c);
         }
         if let Some(h) = self.hint {
-            node = node.description(h.clone()).child(
+            // The label and the shortcut stay apart even in the widest row.
+            let gap = row().w(Len::Theme(|t| t.tokens().menu.gap / 2.));
+            node = node.description(h.clone()).child(gap).child(
                 text(h)
                     .font(TextRole::Footnote)
                     .color(DIM)

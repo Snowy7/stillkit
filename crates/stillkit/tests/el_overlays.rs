@@ -343,6 +343,24 @@ fn hovering_overlays_only_repaints() {
 }
 
 #[test]
+fn a_menu_over_a_window_of_the_hosts_gets_one_of_its_own() {
+    // A menu 80 px from the top, over an editor control that begins at `editor`.
+    let opened = |editor: f32| {
+        let view = move |_: &()| {
+            let menu = stillkit::el::menu(el().key("cut").w(80.0).h(60.0)).at(20.0, 80.0);
+            col().w_full().h_full().overlay(menu).child(el().h(editor)).child(el().w_full().h(200.0).windowed())
+        };
+        let mut rt = Runtime::new((), view, theme(), (400, 400), 1.0).unwrap();
+        rt.set_screen(Some(Rect::new(-300.0, -300.0, 1200.0, 900.0)));
+        rt.frame(Duration::ZERO);
+        assert!(rt.find("cut").is_some());
+        rt.popups().len()
+    };
+    assert_eq!(opened(0.0), 1, "over it");
+    assert_eq!(opened(190.0), 0, "above it");
+}
+
+#[test]
 fn overlays_squeezed_in_the_window_go_to_popup_surfaces() {
     let mut rt = Runtime::new(Demo::default(), view, theme(), (200, 120), 1.0).unwrap();
     rt.set_screen(Some(Rect::new(-300.0, -300.0, 1200.0, 900.0)));

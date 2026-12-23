@@ -338,6 +338,11 @@ impl<S> Runtime<S> {
             .iter()
             .map(|p| Rect::new(p.left * s, p.top * s, p.width() * s, p.height() * s))
             .collect();
+        // What a window of the host's covers: an overlay that touches it goes above it.
+        let covered: Vec<Rect> = match screen {
+            Some(_) => flatten(&self.root).iter().zip(&laid).filter(|(el, _)| el.windowed).map(|(_, l)| l.rect).collect(),
+            None => Vec::new(),
+        };
         let live: HashSet<u64> = self.layers.iter().map(|l| l.id).collect();
         self.orphans.retain(|id| live.contains(id));
         self.anchors.retain(|id, _| live.contains(id));
@@ -400,6 +405,8 @@ impl<S> Runtime<S> {
                     let placed = Rect::new(to.x, to.y, r.width(), r.height());
                     layer.escaped = placed.intersect(window) != placed;
                 }
+                let placed = Rect::new(to.x, to.y, r.width(), r.height());
+                layer.escaped |= covered.iter().any(|c| c.intersects(&placed));
             }
             let (dx, dy) = (to.x - r.left, to.y - r.top);
             for l in &mut laid[e..e + len] {
