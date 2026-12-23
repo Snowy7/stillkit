@@ -195,7 +195,7 @@ pub(crate) fn create(
         if RegisterClassExW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err(windows::core::Error::from_thread()).context("RegisterClassExW");
         }
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             ex,
             crate::identity::app_class(),
             &HSTRING::from(name),
@@ -209,8 +209,36 @@ pub(crate) fn create(
             None,
             None,
         )
-        .context("creating an app window")
+        .context("creating an app window")?;
+        let mut rect = RECT::default();
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
+        {
+            let fits = within(rect, monitor.rcWork);
+            if fits != rect {
+                let (w, h) = (fits.right - fits.left, fits.bottom - fits.top);
+                let _ = SetWindowPos(hwnd, None, fits.left, fits.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        Ok(hwnd)
     }
+}
+
+/// `rect`, or what fits of it in the middle of `work`: on a small screen the first window would
+/// lie under the bars, and pass for a fullscreen app.
+fn within(rect: RECT, work: RECT) -> RECT {
+    if rect.left >= work.left && rect.top >= work.top && rect.right <= work.right && rect.bottom <= work.bottom {
+        return rect;
+    }
+    let span = |from: i32, to: i32, size: i32| {
+        let size = size.min((to - from) * 9 / 10);
+        let start = from + (to - from - size) / 2;
+        (start, start + size)
+    };
+    let (left, right) = span(work.left, work.right, rect.right - rect.left);
+    let (top, bottom) = span(work.top, work.bottom, rect.bottom - rect.top);
+    RECT { left, top, right, bottom }
 }
 
 /// After the window holds its shared state: recompute the frame without the caption.
@@ -899,5 +927,20 @@ impl Surface {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod placing_tests {
+    use super::*;
+
+    #[test]
+    fn a_first_window_stays_inside_the_work_area() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let large = rect(0, 32, 2560, 1400);
+        assert_eq!(within(rect(100, 100, 1380, 900), large), rect(100, 100, 1380, 900));
+        assert_eq!(within(rect(0, 0, 1280, 800), rect(0, 32, 1280, 800)), rect(64, 70, 1216, 761));
+        // One that merely starts too far to the side keeps its size.
+        assert_eq!(within(rect(2000, 100, 3280, 900), large), rect(640, 316, 1920, 1116));
     }
 }
