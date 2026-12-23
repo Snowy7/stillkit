@@ -215,3 +215,36 @@ fn a_handler_scrolls_a_row_into_view_once_the_view_ran() {
     let bottom = rt.find("row-11").unwrap().bottom;
     assert!(bottom - max <= list.bottom + 4.0, "{bottom} - {max} in {list:?}");
 }
+
+#[test]
+fn paging_keys_nothing_took_scroll_the_page() {
+    use stillkit::el::{Axis, El, col, row, text};
+    let view = |_: &()| -> El<()> {
+        let side = col().w(60.0).h_full().child(col().key("open").size(40.0).on_press(|_| {}));
+        let words = (0..40).map(|i| text(format!("Paragraph {i}")).key(format!("words/{i}")).h(40.0).selectable());
+        row().w_full().h_full().child(side).child(col().key("page").w(200.0).h_full().scroll(Axis::Vertical).children(words))
+    };
+    let mut rt = Runtime::new((), view, theme(), (260, 400), 1.0).unwrap();
+    rt.frame(Duration::ZERO);
+    let press = |rt: &mut Runtime<()>, key: KeyCode| {
+        rt.key(key.0);
+        rt.scroll_offset("page").unwrap()
+    };
+    // With no focus at all, as when a document was just opened.
+    assert_eq!(press(&mut rt, KeyCode::PAGE_DOWN), 340.0);
+    assert_eq!(press(&mut rt, KeyCode::SPACE), 680.0);
+    assert_eq!(press(&mut rt, KeyCode::END), 1200.0);
+    // A button beside the page has nothing to do with these keys either.
+    rt.focus("open");
+    assert_eq!(press(&mut rt, KeyCode::HOME), 0.0);
+    assert_eq!(press(&mut rt, KeyCode::PAGE_DOWN), 340.0);
+    assert_eq!(press(&mut rt, KeyCode::HOME), 0.0);
+    // Words that were clicked don't keep the keys to themselves.
+    settle(&mut rt);
+    let words = rt.find("words/1").unwrap();
+    rt.pointer_down(words.left + 4.0, words.top + 20.0);
+    rt.pointer_up(words.left + 4.0, words.top + 20.0);
+    rt.frame(FRAME);
+    assert_eq!(press(&mut rt, KeyCode::DOWN), 40.0);
+    assert_eq!(press(&mut rt, KeyCode::END), 1200.0);
+}

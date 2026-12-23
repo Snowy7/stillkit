@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Page Up, Page Down, Home, End and Space scroll the window's largest scroll view when nothing else takes them, also after a click on words. End reaches the end of a list whose row heights were still guesses.
 - App windows copy the pixels a scroll moved and draw only what came into view.
 - Attributed text is shaped once per run and wrapped by arithmetic, instead of shaping every word at every width a layout tries. Neighbouring words of a run draw as one piece, an unchanged paragraph keeps its shape across view runs, and italic text has cached layouts of its own.
 - Virtual lists build half a viewport out of sight on each side instead of a whole one, assume an ordinary window before the first layout instead of 64 rows, and build the rows of a window that grew taller in the same frame.

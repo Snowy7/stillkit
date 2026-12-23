@@ -26,6 +26,9 @@ pub(crate) struct ScrollView {
     pub viewport: f32,
     /// When it last scrolled, for the scrollbar.
     active: Option<f64>,
+    /// It was sent to its end, along this spring. The end moves while rows whose heights were
+    /// guesses are measured on the way, and the view goes with it.
+    ending: Option<Option<Spring>>,
     /// The offset and scrollbar opacity in the last paint.
     pub shown: (f32, f32),
 }
@@ -38,6 +41,7 @@ impl ScrollView {
             max: 0.0,
             viewport: 0.0,
             active: None,
+            ending: None,
             shown: (0.0, 0.0),
         }
     }
@@ -53,10 +57,14 @@ impl ScrollView {
         self.max = (content - viewport).max(0.0).round();
         if self.offset.target[0] > self.max {
             self.offset.set([self.max], None, t);
+        } else if let Some(spring) = self.ending
+            && self.offset.target[0] < self.max
+        {
+            self.offset.set([self.max], spring, t);
+            self.active = Some(t);
         }
     }
 
-    /// Whether the content rests at its end (or cannot scroll).
     /// Moves where it is and where it heads by `by` device px together, keeping any flight in
     /// progress: content above the view changed size, and the view follows so nothing on
     /// screen moves.
@@ -64,6 +72,7 @@ impl ScrollView {
         self.offset.target[0] = (self.offset.target[0] + by).clamp(0.0, self.max);
     }
 
+    /// Whether the content rests at its end (or cannot scroll).
     pub fn at_end(&self) -> bool {
         self.offset.target[0] >= self.max - 0.5
     }
@@ -87,8 +96,10 @@ impl ScrollView {
         }
     }
 
-    /// Heads for `to` (clamped), along `spring` or at once. Whether its rest moved.
+    /// Heads for `to` (clamped; `INFINITY` is the end, wherever that turns out to be), along
+    /// `spring` or at once. Whether its rest moved.
     pub fn to(&mut self, to: f32, spring: Option<Spring>, t: f64) -> bool {
+        self.ending = (to == f32::INFINITY).then_some(spring);
         let to = to.clamp(0.0, self.max).round();
         if to == self.target() {
             return false;
@@ -136,6 +147,7 @@ impl ScrollView {
         let gliding = self.offset.settle(t, 0.25);
         if !gliding && self.active.is_some() && self.bar(t, theme) == 0.0 && self.shown.1 == 0.0 {
             self.active = None;
+            self.ending = None;
         }
         gliding || self.active.is_some()
     }
@@ -171,5 +183,12 @@ mod tests {
         assert!(!v.settle(gone, &theme), "rests once the bar faded");
         v.laid(Rect::new(0.0, 0.0, 100.0, 200.0), (100.0, 300.0), gone);
         assert_eq!(v.target(), 100.0, "shorter content pulls it back");
+        v.to(0.0, None, gone);
+        v.to(f32::INFINITY, None, gone);
+        v.laid(Rect::new(0.0, 0.0, 100.0, 200.0), (100.0, 900.0), gone);
+        assert_eq!(v.target(), 700.0, "the end it was sent to was further than thought");
+        v.by(-50.0, None, gone);
+        v.laid(Rect::new(0.0, 0.0, 100.0, 200.0), (100.0, 950.0), gone);
+        assert_eq!(v.target(), 650.0, "a scroll away from it lets go");
     }
 }

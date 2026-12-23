@@ -1518,8 +1518,9 @@ impl<S> Runtime<S> {
     // ---- Keys -------------------------------------------------------------------------------
 
     /// A key other than Tab: offered to the focused element and its ancestors (their
-    /// `on_key`, then their range, focus group or scroll view), then the defaults. Whether it
-    /// was used here (Enter, Space and Escape otherwise go on to the interaction state).
+    /// `on_key`, then their range, focus group or scroll view), then the defaults: what nothing
+    /// took scrolls the window's largest scroll view, as a page. Whether it was used here
+    /// (Enter, Space and Escape otherwise go on to the interaction state).
     fn key_down(&mut self, key: KeyCode) -> bool {
         if key == KeyCode::ESCAPE && self.tip.shown {
             self.hide_tip();
@@ -1564,6 +1565,10 @@ impl<S> Runtime<S> {
             }
         }
         drop(flat);
+        if let Some(intent) = self.page_key(focused, key) {
+            self.act(intent);
+            return true;
+        }
         let step = match key {
             KeyCode::LEFT | KeyCode::UP => -1,
             KeyCode::RIGHT | KeyCode::DOWN => 1,
@@ -1608,8 +1613,10 @@ impl<S> Runtime<S> {
             return Some(Intent::Focus(members[to], group.follow));
         }
         if let Some(axis) = el.scrolls()
-            && let Some(view) = self.scrolls.get(&self.laid[index].id)
+            && let Some(view) = self.scrolls.get(&self.laid[index].id).filter(|view| view.max > 0.0)
         {
+            // Words that were clicked are read, not worked with: keys go to the page they are on.
+            let on_it = on_it || focused.is_some_and(|i| self.display.contains_key(&self.laid[i].id));
             let s = self.scale;
             let page = (view.viewport * 0.85).max(1.0);
             let (back, ahead) = match axis {
@@ -1621,7 +1628,7 @@ impl<S> Runtime<S> {
                 KeyCode::PAGE_DOWN => view.target() + page,
                 KeyCode::SPACE if on_it => view.target() + page,
                 KeyCode::HOME if on_it => 0.0,
-                KeyCode::END if on_it => view.max,
+                KeyCode::END if on_it => f32::INFINITY,
                 k if on_it && k == back => view.target() - LINE * s,
                 k if on_it && k == ahead => view.target() + LINE * s,
                 _ => return None,
@@ -1629,6 +1636,26 @@ impl<S> Runtime<S> {
             return Some(Intent::Scroll(index, to));
         }
         None
+    }
+
+    /// What a paging key nothing took does to the largest scroll view. Space is one while no
+    /// element has the focus it would press.
+    fn page_key(&self, focused: Option<usize>, key: KeyCode) -> Option<Intent> {
+        let size = |i: usize| self.laid[i].rect.width() * self.laid[i].rect.height();
+        let (index, view) = (0..self.laid.len())
+            .filter_map(|i| Some((i, self.scrolls.get(&self.laid[i].id)?)))
+            .filter(|(_, view)| view.axis == Axis::Vertical && view.max > 0.0)
+            .max_by(|a, b| size(a.0).total_cmp(&size(b.0)))?;
+        let page = (view.viewport * 0.85).max(1.0);
+        let to = match key {
+            KeyCode::PAGE_UP => view.target() - page,
+            KeyCode::PAGE_DOWN => view.target() + page,
+            KeyCode::SPACE if focused.is_none() => view.target() + if self.mods.shift { -page } else { page },
+            KeyCode::HOME => 0.0,
+            KeyCode::END => f32::INFINITY,
+            _ => return None,
+        };
+        Some(Intent::Scroll(index, to))
     }
 
     fn act(&mut self, intent: Intent) {

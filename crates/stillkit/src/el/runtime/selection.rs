@@ -211,7 +211,8 @@ impl<S> Runtime<S> {
                 return true;
             }
         }
-        if let Some(cmd @ Cmd::Move(m, extend)) = super::super::edit::command(key, self.mods, false)
+        // Without Shift there is no caret to be seen moving: the key is the page's.
+        if let Some(cmd @ Cmd::Move(m, extend @ true)) = super::super::edit::command(key, self.mods, false)
         {
             if matches!(m, Move::Home | Move::End) {
                 let at = ed.caret;
