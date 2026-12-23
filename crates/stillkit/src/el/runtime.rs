@@ -449,6 +449,7 @@ impl<S> Runtime<S> {
         self.clock += dt;
         self.anim.t += dt.as_secs_f64() * f64::from(self.time_scale);
         self.fire_timers();
+        let mut laid = false;
         // A dismissal found while laying out (an anchor that went) runs in the same frame.
         for _ in 0..3 {
             if !self.queue.is_empty() {
@@ -468,6 +469,7 @@ impl<S> Runtime<S> {
                 old
             });
             self.relayout(before, old);
+            laid = true;
         }
         if let Some((to, keyed, end)) = self.focus_to.take() {
             self.move_focus(to, keyed, end);
@@ -486,9 +488,10 @@ impl<S> Runtime<S> {
             self.ghosts.retain(|g| !left.contains(&g.id));
         }
         let scrolled = self.tick_scrolls() || std::mem::take(&mut self.followed);
-        // A virtual list scrolled past what it built: build again, in this frame.
+        // A virtual list scrolled past what it built, or is taller than it was: build again,
+        // in this frame.
         for _ in 0..3 {
-            if !scrolled || !(self.virtual_stale() || self.stale_view) {
+            if !(scrolled && self.stale_view || (scrolled || laid) && self.virtual_stale()) {
                 break;
             }
             self.stale_view = false;

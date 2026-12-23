@@ -1,4 +1,4 @@
-//! Virtual lists: a scroll view whose view builds only the rows in sight (plus a viewport's
+//! Virtual lists: a scroll view whose view builds only the rows in sight (plus half a viewport's
 //! worth either side), between spacers that keep the scroll extent exact. When scrolling
 //! nears the edge of what was built, the runtime runs the view again in the same frame, with
 //! the new place in [`virtual_list`]'s reach.
@@ -8,6 +8,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::element::{Axis, El, Key, col, el};
+
+/// How much is built out of sight on each side, in viewports. Every row costs its elements,
+/// layout and pictures whether it is seen or not, on every run of the view.
+const AHEAD: f32 = 0.5;
+/// The viewport (design px) assumed until the first layout tells it. A taller one builds its
+/// missing rows in the same frame.
+const UNSEEN: f32 = 800.0;
 
 /// What a virtual list built: its row count and height (design px) and the rows it holds.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +67,7 @@ pub(crate) fn with_viewports<T>(places: HashMap<Key, (f32, f32)>, view: impl FnO
 ///     .grow(1.0)
 /// ```
 ///
-/// Scrolling runs no view while the rows in sight stay within what was built (a viewport's
+/// Scrolling runs no view while the rows in sight stay within what was built (half a viewport's
 /// worth either side); past it, the runtime runs the view again in the same frame.
 pub fn virtual_list<S: 'static>(
     key: impl Into<Key>,
@@ -73,10 +80,9 @@ pub fn virtual_list<S: 'static>(
     let (offset, viewport) = VIEWPORTS
         .with_borrow(|v| v.get(&key).copied())
         .unwrap_or((0.0, 0.0));
-    // Before the first layout the viewport is unknown: build a screenful.
-    let viewport = if viewport > 0.0 { viewport } else { 64.0 * row };
-    let first = ((offset - viewport) / row).floor().max(0.0) as usize;
-    let last = (((offset + 2.0 * viewport) / row).ceil().max(0.0) as usize).min(count);
+    let viewport = if viewport > 0.0 { viewport } else { UNSEEN };
+    let first = ((offset - AHEAD * viewport) / row).floor().max(0.0) as usize;
+    let last = (((offset + (1.0 + AHEAD) * viewport) / row).ceil().max(0.0) as usize).min(count);
     let first = first.min(last);
     let built = first..last;
     let content = rows(built.clone());
@@ -275,11 +281,7 @@ pub fn variable_list<S: 'static>(
         .with_borrow(|v| v.get(&key).copied())
         .unwrap_or((0., 0.));
     let mut m = rows.0.borrow_mut();
-    let viewport = if viewport > 0. {
-        viewport
-    } else {
-        m.estimate * 64.
-    };
+    let viewport = if viewport > 0. { viewport } else { UNSEEN };
     let mut offset = m.anchored();
     if let Some(i) = m.pending.take().and_then(|k| m.index.get(&k).copied()) {
         offset = m.prefix(i);
@@ -289,9 +291,9 @@ pub fn variable_list<S: 'static>(
     }
     m.reordered = false;
     let count = m.keys.len();
-    let first = m.at((offset - viewport).max(0.));
-    let minimum_rows = (viewport * 3. / m.min_height).ceil() as usize;
-    let last = (m.at(offset + viewport * 2.) + 1)
+    let first = m.at((offset - AHEAD * viewport).max(0.));
+    let minimum_rows = (viewport * (1. + 2. * AHEAD) / m.min_height).ceil() as usize;
+    let last = (m.at(offset + (1. + AHEAD) * viewport) + 1)
         .max(first.saturating_add(minimum_rows))
         .min(count);
     let built = first..last;

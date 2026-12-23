@@ -71,3 +71,20 @@ fn the_extent_is_the_whole_list() {
     assert_eq!(offset, ROWS as f32 * ROW - 400.0, "scrolled to the very end");
     assert!(rt.find(&format!("row{}", ROWS - 1)).is_some(), "the last row is built");
 }
+
+#[test]
+fn a_taller_window_shows_its_rows_in_the_same_frame() {
+    let list = |_: &()| virtual_list("list", ROWS, ROW, |range| range.map(|i| el().key(format!("row{i}")).h(ROW)).collect()).grow(1.0);
+    let theme = Theme::new(Style::Solid, Scheme::Dark, stillkit::theme::SYSTEM_BLUE);
+    let mut rt = Runtime::new((), move |s: &()| col().w(300.0).h_full().child(list(s)), theme, (300, 2000), 1.0).unwrap();
+    rt.frame(Duration::ZERO);
+    assert!(rt.find("row99").is_some(), "taller than assumed before the first layout");
+    rt.resize((300, 200));
+    rt.frame(Duration::from_millis(16));
+    rt.update(|_| {});
+    rt.frame(Duration::from_millis(16));
+    assert!(rt.find("row60").is_none(), "a short one lets them go");
+    rt.resize((300, 2000));
+    rt.frame(Duration::from_millis(16));
+    assert!(rt.find("row99").is_some(), "growing builds without a scroll");
+}
