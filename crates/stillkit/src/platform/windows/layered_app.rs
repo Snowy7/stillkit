@@ -64,6 +64,56 @@ impl Drop for Bitmap {
     }
 }
 
+/// `list` without the one clip that only rounds the whole window, and that clip's radius.
+/// Direct2D would draw all of it a second time, on a surface as large as the window, for the
+/// few pixels at the corners.
+pub(crate) fn unrounded(list: &DisplayList, client: (u32, u32)) -> Option<(f32, DisplayList)> {
+    let [Op::RoundedClipped { rect, radius, ops }] = &list.ops[..] else { return None };
+    (*rect == Rect::new(0.0, 0.0, client.0 as f32, client.1 as f32))
+        .then(|| (*radius, DisplayList { ops: ops.to_vec(), ..list.clone() }))
+}
+
+/// Cuts the corners of a window out of its rows of pixels.
+struct Corners {
+    /// Of the window, in the bitmap: left, top, right and bottom.
+    rect: [i32; 4],
+    side: i32,
+    /// How much of each pixel of the top left corner stays, of 255.
+    stays: Vec<u8>,
+}
+impl Corners {
+    fn new(rect: [i32; 4], radius: f32) -> Self {
+        let side = radius.ceil() as i32;
+        let stays = (0..side * side).map(|i| {
+            const FINE: i32 = 8;
+            let at = |cell: i32, i: i32| radius - (cell as f32 + (i as f32 + 0.5) / FINE as f32);
+            let inside = (0..FINE * FINE).filter(|k| at(i % side, k % FINE).hypot(at(i / side, k / FINE)) <= radius);
+            (inside.count() as i32 * 255 / (FINE * FINE)) as u8
+        });
+        Self { rect, side, stays: stays.collect() }
+    }
+
+    /// `row` is premultiplied BGRA, from `x` on line `y` of the bitmap.
+    fn cut(&self, x: i32, y: i32, row: &mut [u8]) {
+        let [left, top, right, bottom] = self.rect;
+        let down = (y - top).min(bottom - 1 - y);
+        if !(0..self.side).contains(&down) {
+            return;
+        }
+        let end = x + (row.len() / 4) as i32;
+        for at in (left.max(x)..(left + self.side).min(end)).chain((right - self.side).max(x)..right.min(end)) {
+            let across = (at - left).min(right - 1 - at).max(0);
+            let stays = u32::from(self.stays[(down * self.side + across) as usize]);
+            let pixel = &mut row[(at - x) as usize * 4..][..4];
+            for part in pixel.iter_mut() {
+                *part = ((u32::from(*part) * stays + 127) / 255) as u8;
+            }
+            // The corner still takes the pointer, as the rest of the frame does.
+            pixel[3] = pixel[3].max(1);
+        }
+    }
+}
+
 /// A software alpha canvas attached to one app surface. Disable it before returning to
 /// `Surface::present`; dropping it releases both bitmaps and the HWND subclass.
 pub struct LayeredApp {
@@ -182,7 +232,13 @@ impl LayeredApp {
         }
         if damage.is_some() {
             let (canvas, bitmap) = self.pixels.as_mut().expect("allocated above");
-            let mut translated = list.translated(offset.0 as f32, offset.1 as f32);
+            let client = surface.client_size();
+            let whole = unrounded(&list, client);
+            let corners = whole.as_ref().filter(|(radius, _)| *radius > 0.0).map(|(radius, _)| {
+                let (left, top) = offset;
+                Corners::new([left, top, left + client.0 as i32, top + client.1 as i32], *radius)
+            });
+            let mut translated = whole.as_ref().map_or(&list, |(_, list)| list).translated(offset.0 as f32, offset.1 as f32);
             // Keep the invisible native resize frame hit-testable too.
             translated.ops.insert(
                 0,
@@ -195,9 +251,12 @@ impl LayeredApp {
             canvas.draw_regions(&mut ui.text, &translated, &regions)?;
             canvas.read_regions(&regions, |area, row, bytes| {
                 let at = (area.y + row) as usize * bitmap.width as usize * 4 + area.x as usize * 4;
-                // SAFETY: `area` is clipped to this live DIB's allocation above.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), bitmap.bits.add(at), bytes.len());
+                // SAFETY: `area` is clipped to this live DIB's allocation above, which nothing
+                // else reads or writes meanwhile.
+                let line = unsafe { std::slice::from_raw_parts_mut(bitmap.bits.add(at), bytes.len()) };
+                line.copy_from_slice(bytes);
+                if let Some(corners) = &corners {
+                    corners.cut(area.x as i32, (area.y + row) as i32, line);
                 }
             })?;
         }
@@ -365,6 +424,32 @@ mod tests {
         surface.rest();
         assert!(surface.present(&mut ui, (0, 0), restored, list).unwrap(), "drawn whole after a rest");
         assert!(restored.0 <= resized.0 && restored.1 <= resized.1);
+    }
+
+    #[test]
+    fn a_window_is_rounded_as_a_clip_would_round_it() {
+        let mut ui = Ui::new().unwrap();
+        let (w, h) = (40, 30);
+        let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let fill = Op::Fill { rect: whole, radius: 0.0, color: Rgba::new(0.9, 0.5, 0.1, 0.8) };
+        let list = DisplayList {
+            ops: vec![Op::RoundedClipped { rect: whole, radius: 8.0, ops: vec![fill].into() }],
+            ..Default::default()
+        };
+        let clipped = crate::render(&mut ui, &list, w, h).unwrap();
+        assert!(unrounded(&list, (w + 1, h)).is_none());
+        let (radius, inside) = unrounded(&list, (w, h)).unwrap();
+        let mut cut = crate::render(&mut ui, &inside, w, h).unwrap();
+        let corners = Corners::new([0, 0, w as i32, h as i32], radius);
+        for (y, row) in cut.pixels.chunks_exact_mut(w as usize * 4).enumerate() {
+            // In two parts, as damage arrives.
+            let (a, b) = row.split_at_mut(20);
+            corners.cut(0, y as i32, a);
+            corners.cut(5, y as i32, b);
+        }
+        let apart = cut.pixels.iter().zip(&clipped.pixels).map(|(a, b)| a.abs_diff(*b)).max();
+        // Direct2D covers a pixel at the very edge a little less than its share.
+        assert!(apart.unwrap() <= 40, "{apart:?} of 255 apart");
     }
 
     #[test]

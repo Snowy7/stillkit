@@ -662,7 +662,9 @@ impl Surface {
         if let Some(area) = dirty {
             let canvas = app.canvas.borrow();
             let canvas = canvas.as_ref().expect("allocated above");
-            canvas.draw(&mut ui.text, &list, area)?;
+            // Windows itself rounds an opaque window.
+            let whole = crate::layered_app::unrounded(&list, size);
+            canvas.draw(&mut ui.text, whole.as_ref().map_or(&list, |(_, list)| list), area)?;
             blit(self.hwnd(), canvas, area)?;
         }
         self.set_shown(list);

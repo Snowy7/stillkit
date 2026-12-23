@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `Surface::rest` and `LayeredApp::rest` free an app window's pixels while nothing moves; Windows keeps showing the last frame.
+- Rounding a whole app window no longer needs a second surface of its size.
 - Layout keeps one copy of each element's style instead of two: about 1.2 KB less for every element.
 - `El::windowed` marks an element that a child window of the host's covers: menus, popovers and tooltips that touch it open above it.
 - `Runtime::draw_region` draws a part of a view on a Direct2D target, such as a page for a printer, where text stays text.
