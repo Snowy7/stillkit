@@ -140,6 +140,12 @@ impl Layout {
         self.touched = 0;
         let mut order = Vec::new();
         let node = self.sync(root, ROOT, cx, Some(size), &mut order);
+        self.place(node, size, &order, text)
+    }
+
+    /// Lays out the synced nodes. Not generic, so a program holds the layout engine once and
+    /// not once for every kind of window.
+    fn place(&mut self, node: NodeId, size: (f32, f32), order: &[(u64, NodeId)], text: &mut Text) -> Vec<Laid> {
         let generation = self.generation;
         let taffy = &mut self.taffy;
         self.nodes.retain(|_, r| {
@@ -235,7 +241,13 @@ impl Layout {
             }
             None => (style_of(el, cx, root), None),
         };
-        let measure = measure_of(el, cx);
+        let node = self.keep(id, style, content, measure_of(el, cx), children);
+        order[at].1 = node;
+        node
+    }
+
+    /// The node of element `id`, made or brought in line with what it should be now.
+    fn keep(&mut self, id: u64, style: Style, content: Option<Style>, measure: Option<Measure>, children: Vec<NodeId>) -> NodeId {
         let generation = self.generation;
         // An element that starts or stops scrolling is built again. So is a box left with no
         // children: Taffy lists a box's absolutely placed children apart, and only a layout
@@ -246,7 +258,7 @@ impl Layout {
         {
             drop_nodes(&mut self.taffy, &r);
         }
-        let node = match self.nodes.get_mut(&id) {
+        match self.nodes.get_mut(&id) {
             Some(r) => {
                 let mut touched = false;
                 for (node, new) in [(Some(r.node), Some(style)), (r.content, content)] {
@@ -293,9 +305,7 @@ impl Layout {
                 );
                 node
             }
-        };
-        order[at].1 = node;
-        node
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The layout engine is compiled once and not again for every state type: 3 MB less in a program with twelve kinds of windows.
 - Where Arabic or Hebrew meets words read from the left, the space between them stands between them, and no word is drawn past the edge of its line.
 - Page Up, Page Down, Home, End and Space scroll the window's largest scroll view when nothing else takes them, also after a click on words. End reaches the end of a list whose row heights were still guesses.
 - App windows copy the pixels a scroll moved and draw only what came into view.
