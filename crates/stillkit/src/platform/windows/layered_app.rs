@@ -1,7 +1,7 @@
 //! Opt-in per-pixel-alpha rendering for an owned app window. Existing app surfaces retain
 //! their opaque rendering path. This helper keeps the native resize/snap frame and the kit's
 //! client-coordinate hits, but presents software pixels through UpdateLayeredWindow.
-use crate::{DisplayList, Op, PixelRect, Rect, Rgba, Surface, Ui, render::Canvas};
+use crate::{DisplayList, Op, PixelRect, Rect, Rgba, Surface, Ui, moved::moved, render::Canvas};
 use anyhow::{Result, ensure};
 use windows::Win32::{
     Foundation::*,
@@ -208,17 +208,20 @@ impl LayeredApp {
         let offset = (client.x - window.left, client.y - window.top);
         let origin = (window.left, window.top);
         let resized = self.pixels.is_none() || size != self.size || offset != self.offset;
+        let pixels = |area: Rect| area.offset(offset.0 as f32, offset.1 as f32).pixels(size.0, size.1);
+        let moved = if resized { None } else { moved(surface.shown(), &list) };
+        let moved = moved.and_then(|m| Some((pixels(m.area)?, m)));
         // Changes far apart (a hover and a meter) each repaint alone.
         let regions: Vec<PixelRect> = if resized {
             vec![PixelRect::full(size.0, size.1)]
+        } else if let Some((_, moved)) = &moved {
+            moved.damage.iter().copied().filter_map(pixels).collect()
         } else {
-            list.damage_regions(surface.shown())
-                .into_iter()
-                .map(|area| area.offset(offset.0 as f32, offset.1 as f32))
-                .filter_map(|area| area.pixels(size.0, size.1))
-                .collect()
+            list.damage_regions(surface.shown()).into_iter().filter_map(pixels).collect()
         };
-        let damage = regions
+        // What to hand to Windows: all that was drawn or copied.
+        let shown: Vec<PixelRect> = moved.iter().map(|(area, _)| *area).chain(regions.iter().copied()).collect();
+        let damage = shown
             .iter()
             .map(|area| area.to_rect())
             .reduce(Rect::union)
@@ -231,7 +234,8 @@ impl LayeredApp {
             ));
         }
         if damage.is_some() {
-            let (canvas, bitmap) = self.pixels.as_mut().expect("allocated above");
+            // Kept again only once drawn: a frame that fails halfway leaves nothing to add to.
+            let (canvas, bitmap) = self.pixels.take().expect("allocated above");
             let client = surface.client_size();
             let whole = unrounded(&list, client);
             let corners = whole.as_ref().filter(|(radius, _)| *radius > 0.0).map(|(radius, _)| {
@@ -248,8 +252,11 @@ impl LayeredApp {
                     color: Rgba::HIT,
                 },
             );
+            if let Some((area, moved)) = &moved {
+                canvas.shift(*area, moved.by)?;
+            }
             canvas.draw_regions(&mut ui.text, &translated, &regions)?;
-            canvas.read_regions(&regions, |area, row, bytes| {
+            canvas.read_regions(&shown, |area, row, bytes| {
                 let at = (area.y + row) as usize * bitmap.width as usize * 4 + area.x as usize * 4;
                 // SAFETY: `area` is clipped to this live DIB's allocation above, which nothing
                 // else reads or writes meanwhile.
@@ -259,6 +266,7 @@ impl LayeredApp {
                     corners.cut(area.x as i32, (area.y + row) as i32, line);
                 }
             })?;
+            self.pixels = Some((canvas, bitmap));
         }
         if damage.is_some() || origin != self.origin {
             let at = POINT {

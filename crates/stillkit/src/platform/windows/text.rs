@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE, DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, DWRITE_FONT_AXIS_TAG_WEIGHT,
-    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
+    DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
     DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory6, IDWriteTextFormat, IDWriteTextLayout,
@@ -55,7 +56,8 @@ struct Laid {
 pub struct Text {
     factory: IDWriteFactory,
     formats: HashMap<FormatKey, IDWriteTextFormat>,
-    layouts: HashMap<(FormatKey, Arc<str>), Laid>,
+    /// By face, slant and text.
+    layouts: HashMap<(FormatKey, bool, Arc<str>), Laid>,
     /// Counts lookups, to find the least recently used layouts.
     clock: u64,
     /// How many layouts to keep ([`MAX_LAYOUTS`] unless the app says otherwise).
@@ -130,7 +132,7 @@ impl Text {
 
     /// The width and height of `text` in `style`, in device pixels.
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
-        self.laid(text, style)
+        self.laid(text, style, false)
             .map_or((0.0, 0.0), |l| (l.width, l.height))
     }
 
@@ -219,7 +221,13 @@ impl Text {
 
     /// The cached layout of `text` (made on first use).
     pub(crate) fn layout(&mut self, text: &str, style: &TextStyle) -> Option<&IDWriteTextLayout> {
-        self.laid(text, style).map(|l| &l.layout)
+        self.slanted(text, style, false)
+    }
+
+    /// The cached layout of `text`, in the italic face if `italic`. A layout forgets its shape
+    /// when its face changes, so the two are kept apart.
+    pub(crate) fn slanted(&mut self, text: &str, style: &TextStyle, italic: bool) -> Option<&IDWriteTextLayout> {
+        self.laid(text, style, italic).map(|l| &l.layout)
     }
 
     /// Is `family` installed?
@@ -267,9 +275,9 @@ impl Text {
         names
     }
 
-    fn laid(&mut self, text: &str, style: &TextStyle) -> Option<&Laid> {
+    fn laid(&mut self, text: &str, style: &TextStyle, italic: bool) -> Option<&Laid> {
         self.clock += 1;
-        let key = (style.key(), Arc::<str>::from(text));
+        let key = (style.key(), italic, Arc::<str>::from(text));
         match self.layouts.get_mut(&key) {
             Some(laid) => laid.used = self.clock,
             None => {
@@ -284,7 +292,7 @@ impl Text {
                 if self.layouts.len() >= self.capacity {
                     self.evict();
                 }
-                let laid = self.make(text, style)?;
+                let laid = self.make(text, style, italic)?;
                 self.layouts.insert(key.clone(), laid);
             }
         }
@@ -309,7 +317,7 @@ impl Text {
         });
     }
 
-    fn make(&mut self, text: &str, style: &TextStyle) -> Option<Laid> {
+    fn make(&mut self, text: &str, style: &TextStyle, italic: bool) -> Option<Laid> {
         let format = self.format(style)?;
         let wide: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: documented calls; DirectWrite copies the string; the out pointer is a local.
@@ -319,13 +327,16 @@ impl Text {
                 .CreateTextLayout(&wide, &format, 4096.0, 4096.0)
                 .inspect_err(|e| log::debug!("text layout: {e}"))
                 .ok()?;
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: wide.len() as u32,
+            };
+            if italic {
+                let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+            }
             if style.tracking != 0.0
                 && let Ok(layout) = layout.cast::<IDWriteTextLayout1>()
             {
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: wide.len() as u32,
-                };
                 let _ = layout.SetCharacterSpacing(0.0, style.tracking, 0.0, range);
             }
             let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -479,7 +490,7 @@ mod tests {
             text.measure("View", &style); // on screen the whole time
         }
         assert!(text.layouts.len() <= MAX_LAYOUTS);
-        let kept = (style.key(), Arc::<str>::from("View"));
+        let kept = (style.key(), false, Arc::<str>::from("View"));
         assert!(
             text.layouts.contains_key(&kept),
             "the label in use survives"

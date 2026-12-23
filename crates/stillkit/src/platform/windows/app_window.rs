@@ -653,22 +653,32 @@ impl Surface {
             app.resting.set(false);
             app.size.set(size);
         }
-        let dirty = if resized {
-            Some(PixelRect::full(size.0, size.1))
+        let pixels = |area: crate::Rect| area.pixels(size.0, size.1);
+        let moved = if resized { None } else { crate::moved::moved(self.shown(), &list) };
+        let moved = moved.and_then(|m| Some((pixels(m.area)?, m)));
+        let regions: Vec<PixelRect> = if resized {
+            vec![PixelRect::full(size.0, size.1)]
+        } else if let Some((_, moved)) = &moved {
+            moved.damage.iter().copied().filter_map(pixels).collect()
         } else {
-            list.damage(self.shown())
-                .and_then(|rect| rect.pixels(size.0, size.1))
+            list.damage_regions(self.shown()).into_iter().filter_map(pixels).collect()
         };
-        if let Some(area) = dirty {
-            let canvas = app.canvas.borrow();
-            let canvas = canvas.as_ref().expect("allocated above");
+        if !regions.is_empty() {
+            // Kept again only once drawn: a frame that fails halfway leaves nothing to add to.
+            let canvas = app.canvas.take().expect("allocated above");
             // Windows itself rounds an opaque window.
             let whole = crate::layered_app::unrounded(&list, size);
-            canvas.draw(&mut ui.text, whole.as_ref().map_or(&list, |(_, list)| list), area)?;
-            blit(self.hwnd(), canvas, area)?;
+            if let Some((area, moved)) = &moved {
+                canvas.shift(*area, moved.by)?;
+            }
+            canvas.draw_regions(&mut ui.text, whole.as_ref().map_or(&list, |(_, list)| list), &regions)?;
+            for area in moved.iter().map(|(area, _)| area).chain(&regions) {
+                blit(self.hwnd(), &canvas, *area)?;
+            }
+            app.canvas.replace(Some(canvas));
         }
         self.set_shown(list);
-        Ok(dirty.is_some())
+        Ok(!regions.is_empty())
     }
 
     /// Frees the pixels of an app window where nothing moves: Windows keeps showing the last

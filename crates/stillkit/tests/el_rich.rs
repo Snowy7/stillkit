@@ -161,9 +161,11 @@ fn a_wrapped_link_keeps_one_identity_and_its_complete_label() {
     let mut rt = Runtime::new(
         (),
         |_| {
-            el::rich_text([Run::new("Read all the documentation").link("app:docs")])
-                .w(90.0)
-                .on_link(|_, _| {})
+            el::col().child(
+                el::rich_text([Run::new("Read all the documentation").link("app:docs")])
+                    .w(90.0)
+                    .on_link(|_, _| {}),
+            )
         },
         theme(),
         (180, 160),

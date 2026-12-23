@@ -23,7 +23,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
-    WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect,
+    WICBitmapCacheOnLoad, WICBitmapLockRead, WICBitmapLockWrite, WICRect,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -675,6 +675,34 @@ impl Canvas {
         Ok(())
     }
 
+    /// Moves the pixels inside `area` down by `by` (up when negative). The strip they leave
+    /// keeps its old pixels until it is drawn.
+    pub(crate) fn shift(&self, area: PixelRect, by: i32) -> Result<()> {
+        let far = by.unsigned_abs();
+        if far == 0 || far >= area.height {
+            return Ok(());
+        }
+        let rect = WICRect { X: area.x as i32, Y: area.y as i32, Width: area.width as i32, Height: area.height as i32 };
+        // SAFETY: the lock covers `area`, which lies inside the bitmap; both rows of every copy
+        // lie inside it and are different ones.
+        unsafe {
+            let lock = self.bitmap.Lock(&rect, (WICBitmapLockRead.0 | WICBitmapLockWrite.0) as u32).context("locking the bitmap")?;
+            let stride = lock.GetStride()? as usize;
+            let (mut size, mut data) = (0u32, std::ptr::null_mut());
+            lock.GetDataPointer(&mut size, &mut data)?;
+            let copy = |from: u32, to: u32| {
+                std::ptr::copy_nonoverlapping(data.add(from as usize * stride), data.add(to as usize * stride), area.width as usize * 4);
+            };
+            let rows = area.height - far;
+            if by < 0 {
+                (0..rows).for_each(|y| copy(y + far, y));
+            } else {
+                (0..rows).rev().for_each(|y| copy(y, y + far));
+            }
+        }
+        Ok(())
+    }
+
     /// Hands each row of `area` (premultiplied BGRA) to `sink`, top to bottom.
     pub(crate) fn read(&self, area: PixelRect, mut sink: impl FnMut(u32, &[u8])) -> Result<()> {
         self.read_regions(&[area], |_, row, bytes| sink(row, bytes))
@@ -994,23 +1022,16 @@ impl Painter {
                     italic,
                     strike,
                 } => {
-                    use windows::Win32::Graphics::DirectWrite::{
-                        DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_TEXT_RANGE,
-                    };
-                    if let Some(layout) = text.layout(string, style) {
-                        let range = DWRITE_TEXT_RANGE {
-                            startPosition: 0,
-                            length: string.encode_utf16().count() as u32,
+                    use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE;
+                    if let Some(layout) = text.slanted(string, style, *italic) {
+                        // Changing a layout costs it its shape, so only words struck out are.
+                        let strikes = |on: bool| {
+                            if *strike {
+                                let length = string.encode_utf16().count() as u32;
+                                let _ = layout.SetStrikethrough(on, DWRITE_TEXT_RANGE { startPosition: 0, length });
+                            }
                         };
-                        let _ = layout.SetFontStyle(
-                            if *italic {
-                                DWRITE_FONT_STYLE_ITALIC
-                            } else {
-                                DWRITE_FONT_STYLE_NORMAL
-                            },
-                            range,
-                        );
-                        let _ = layout.SetStrikethrough(*strike, range);
+                        strikes(true);
                         brush.SetColor(&color(*c));
                         t.DrawTextLayout(
                             Vector2 {
@@ -1021,8 +1042,7 @@ impl Painter {
                             brush,
                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
-                        let _ = layout.SetFontStyle(DWRITE_FONT_STYLE_NORMAL, range);
-                        let _ = layout.SetStrikethrough(false, range);
+                        strikes(false);
                     }
                 }
                 Op::Arc {

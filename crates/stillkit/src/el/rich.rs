@@ -5,7 +5,7 @@ use super::{
     field::{Line, Shape},
 };
 use crate::{Op, Point, Rect, Rgba, Text, TextStyle, Theme};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One attributed run in a paragraph. Unset properties inherit the element's face and ink.
@@ -188,107 +188,196 @@ impl Layout {
         }
     }
 }
-/// Shapes contiguous word pieces through the platform's native shaper.
-pub(crate) fn layout(
-    text: &mut Text,
-    runs: &[Run],
-    base: &TextStyle,
+/// A paragraph shaped once: the words of its runs and where each letter of them stands.
+/// Setting them into lines of any width is arithmetic from here.
+#[derive(Debug)]
+pub(crate) struct Words {
     line: f32,
-    scale: f32,
-    width: f32,
-) -> Layout {
+    baseline: f32,
+    rtl: bool,
+    /// Some word reads right to left, so words change places on their line.
+    mixed: bool,
+    styles: Vec<TextStyle>,
+    words: Vec<Word>,
+    /// The letters' places from the start of their word, a word's own end last.
+    stops: Vec<f32>,
+}
+
+/// One word with the space after it, or one line break.
+#[derive(Debug)]
+struct Word {
+    /// Its run, and its bytes there.
+    run: usize,
+    from: usize,
+    to: usize,
+    height: f32,
+    baseline: f32,
+    /// Where its letters are among the paragraph's.
+    stops: usize,
+    /// Shaped in one go with the words around it, as it can then be drawn.
+    joined: bool,
+}
+
+pub(crate) fn words(text: &mut Text, runs: &[Run], base: &TextStyle, line: f32, scale: f32) -> Words {
+    let shape = crate::platform::current::caret::attributed;
+    let styles: Vec<TextStyle> = runs.iter().map(|run| run.style(base, scale)).collect();
     let (mut ascent, mut descent) = (0f32, 0f32);
-    for run in runs {
-        let (_, height, baseline, _) = crate::platform::current::caret::attributed(
-            text,
-            "Ag",
-            &run.style(base, scale),
-            run.italic,
-        );
-        ascent = ascent.max(baseline);
-        descent = descent.max(height - baseline);
-    }
+    let faces: Vec<(f32, f32)> = runs
+        .iter()
+        .zip(&styles)
+        .map(|(run, style)| {
+            let (_, height, baseline, _) = shape(text, "Ag", style, run.italic);
+            ascent = ascent.max(baseline);
+            descent = descent.max(height - baseline);
+            (height, baseline)
+        })
+        .collect();
     let line = line.max(ascent + descent);
-    let baseline = (line - ascent - descent) / 2.0 + ascent;
+    let mut out = Words {
+        line,
+        baseline: (line - ascent - descent) / 2.0 + ascent,
+        rtl: runs.iter().find_map(|run| rtl(&run.text)).unwrap_or(false),
+        mixed: runs.iter().any(|run| reads_left(&run.text)),
+        styles,
+        words: Vec::new(),
+        stops: Vec::new(),
+    };
+    for (at, run) in runs.iter().enumerate() {
+        let (style, face) = (&out.styles[at], faces[at]);
+        let mut from = 0;
+        for stretch in run.text.split_inclusive(['\n', '\r']) {
+            let text_end = stretch.trim_end_matches(['\n', '\r']);
+            // Words of one face are shaped together. One with letters from another font, or
+            // read from the right, has a height and an order of its own.
+            let whole = (!text_end.is_empty() && !reads_left(text_end))
+                .then(|| shape(text, text_end, style, run.italic))
+                .filter(|(_, height, baseline, _)| (height - face.0).abs() < 0.01 && (baseline - face.1).abs() < 0.01);
+            let mut letters = 0;
+            for word in pieces(stretch) {
+                let to = from + word.len();
+                let stops = out.stops.len();
+                let (mut height, mut baseline) = face;
+                if let Some((_, _, _, xs)) = &whole {
+                    let count = word.chars().count();
+                    // A line break comes after the last letter shaped.
+                    let xs = xs.get(letters..=letters + count).unwrap_or(&[]);
+                    out.stops.extend(xs.iter().map(|x| x - xs[0]));
+                    letters += count;
+                } else if !word.starts_with(['\n', '\r']) {
+                    let (_, h, b, xs) = shape(text, word, style, run.italic);
+                    (height, baseline) = (h, b);
+                    out.stops.extend(xs);
+                }
+                out.words.push(Word { run: at, from, to, height, baseline, stops, joined: whole.is_some() });
+                from = to;
+            }
+        }
+    }
+    out
+}
+
+/// Sets `words` of `runs` into lines `width` wide.
+pub(crate) fn layout(text: &mut Text, words: &Words, runs: &[Run], width: f32) -> Layout {
+    let line = words.line;
     let mut out = Layout {
         shape: Shape {
             lines: Vec::new(),
             line,
         },
         fragments: Vec::new(),
-        rtl: runs.iter().find_map(|run| rtl(&run.text)).unwrap_or(false),
+        rtl: words.rtl,
     };
-    let (mut x, mut y, mut offset, mut start) = (0.0, 0.0, 0, 0);
+    let (mut x, mut offset, mut start) = (0.0, 0, 0);
     let mut stops = vec![(0, 0.0)];
     let mut drawn = String::new();
-    for (source, run) in runs.iter().enumerate() {
-        let style = run.style(base, scale);
-        for piece in pieces(&run.text) {
-            if piece == "\r" {
-                offset += 1;
-                continue;
+    // The run and bytes the last fragment holds, while the next word may join it.
+    let mut last: Option<(usize, usize, usize)> = None;
+    let close = |out: &mut Layout, last: &mut Option<(usize, usize, usize)>| {
+        if let (Some((run, from, to)), Some(fragment)) = (last.take(), out.fragments.last_mut()) {
+            fragment.run.text = runs[run].text[from..to].into();
+        }
+    };
+    for word in &words.words {
+        let run = &runs[word.run];
+        let label = &run.text[word.from..word.to];
+        if label == "\r" {
+            offset += 1;
+            continue;
+        }
+        if label == "\n" {
+            close(&mut out, &mut last);
+            out.shape.lines.push(Line {
+                start,
+                end: offset,
+                stops: std::mem::take(&mut stops),
+                drawn: std::mem::take(&mut drawn).into(),
+            });
+            offset += 1;
+            start = offset;
+            x = 0.0;
+            stops.push((offset, 0.0));
+            continue;
+        }
+        let xs = &words.stops[word.stops..word.stops + label.chars().count() + 1];
+        let parts = if xs[xs.len() - 1] > width.max(1.0) { broken(label, xs, width, x) } else { vec![(0..label.len(), 0..xs.len() - 1)] };
+        for (bytes, letters) in parts {
+            let part = &label[bytes.clone()];
+            let (mut height, mut baseline) = (word.height, word.baseline);
+            let own;
+            let mut xs = &xs[letters.start..=letters.end];
+            if !word.joined && part.len() < label.len() {
+                // Shaped as it will be drawn, so letters keep joining inside each part.
+                (_, height, baseline, own) = crate::platform::current::caret::attributed(text, part, &words.styles[word.run], run.italic);
+                xs = &own;
             }
-            if piece.contains('\n') {
-                for c in piece.chars() {
-                    if c == '\n' {
-                        out.shape.lines.push(Line {
-                            start,
-                            end: offset,
-                            stops: std::mem::take(&mut stops),
-                            drawn: std::mem::take(&mut drawn).into(),
-                        });
-                        offset += 1;
-                        start = offset;
-                        x = 0.0;
-                        y += line;
-                        stops.push((offset, 0.0));
-                    } else {
-                        offset += c.len_utf8();
+            // A word read from the right starts at its end, so its first letter isn't at zero.
+            let zero = if word.joined { xs[0] } else { 0.0 };
+            let w = xs[xs.len() - 1] - zero;
+            if x > 0.0 && x + w > width && !part.chars().all(char::is_whitespace) {
+                close(&mut out, &mut last);
+                out.shape.lines.push(Line {
+                    start,
+                    end: offset,
+                    stops: std::mem::take(&mut stops),
+                    drawn: std::mem::take(&mut drawn).into(),
+                });
+                start = offset;
+                x = 0.0;
+                stops.push((offset, x));
+            }
+            for ((i, _), dx) in part.char_indices().zip(xs) {
+                stops.push((offset + i, x + dx - zero));
+            }
+            let (from, to) = (word.from + bytes.start, word.from + bytes.end);
+            match (&mut last, out.fragments.last_mut()) {
+                (Some((same, _, end)), Some(fragment)) if word.joined && *same == word.run && *end == from => {
+                    *end = to;
+                    fragment.rect.right = x + w;
+                }
+                _ => {
+                    close(&mut out, &mut last);
+                    let line_at = out.shape.lines.len();
+                    out.fragments.push(Fragment {
+                        run: Run { text: "".into(), ..run.clone() },
+                        source: word.run,
+                        label: run.text.clone(),
+                        line: line_at,
+                        style: words.styles[word.run].clone(),
+                        rect: Rect::new(x, line_at as f32 * line + words.baseline - baseline, w, height),
+                    });
+                    last = Some((word.run, from, to));
+                    if !word.joined || words.mixed {
+                        close(&mut out, &mut last);
                     }
                 }
-                continue;
             }
-            let w = crate::platform::current::caret::attributed(text, piece, &style, run.italic).0;
-            let pieces: Vec<&str> = if w > width.max(1.0) {
-                break_word(text, piece, &style, run.italic, width, x)
-            } else {
-                vec![piece]
-            };
-            for part in pieces {
-                let (w, h, run_baseline, xs) =
-                    crate::platform::current::caret::attributed(text, part, &style, run.italic);
-                if x > 0.0 && x + w > width && !part.chars().all(char::is_whitespace) {
-                    out.shape.lines.push(Line {
-                        start,
-                        end: offset,
-                        stops: std::mem::take(&mut stops),
-                        drawn: std::mem::take(&mut drawn).into(),
-                    });
-                    start = offset;
-                    x = 0.0;
-                    y += line;
-                    stops.push((offset, x));
-                }
-                for ((i, _), dx) in part.char_indices().zip(xs) {
-                    stops.push((offset + i, x + dx));
-                }
-                let mut fragment = run.clone();
-                fragment.text = part.into();
-                out.fragments.push(Fragment {
-                    run: fragment,
-                    source,
-                    label: run.text.clone(),
-                    line: (y / line) as usize,
-                    style: style.clone(),
-                    rect: Rect::new(x, y + baseline - run_baseline, w, h),
-                });
-                offset += part.len();
-                x += w;
-                stops.push((offset, x));
-                drawn.push_str(part);
-            }
+            offset += part.len();
+            x += w;
+            stops.push((offset, x));
+            drawn.push_str(part);
         }
     }
+    close(&mut out, &mut last);
     out.shape.lines.push(Line {
         start,
         end: offset,
@@ -297,6 +386,11 @@ pub(crate) fn layout(
     });
     arrange(&mut out);
     out
+}
+
+/// Whether some of `text` reads right to left.
+fn reads_left(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| rtl(c.encode_utf8(&mut [0; 4])) == Some(true))
 }
 
 /// The direction of a text's first letter that has one, right to left being `true`.
@@ -445,15 +539,14 @@ pub(crate) fn bounds(
     rect: Rect,
     align: super::element::TextAlign,
 ) -> Rect {
-    let width = layout
-        .shape
-        .lines
-        .get(fragment.line)
-        .map_or(0.0, |l| l.stops.iter().map(|s| s.1).fold(0.0, f32::max));
+    let width = || {
+        let line = layout.shape.lines.get(fragment.line);
+        line.map_or(0.0, |l| l.stops.iter().map(|s| s.1).fold(0.0, f32::max))
+    };
     let left = match align {
         super::element::TextAlign::Start => rect.left,
-        super::element::TextAlign::Center => rect.left + (rect.width() - width) / 2.0,
-        super::element::TextAlign::End => rect.right - width,
+        super::element::TextAlign::Center => rect.left + (rect.width() - width()) / 2.0,
+        super::element::TextAlign::End => rect.right - width(),
     };
     fragment.rect.offset(left, rect.top)
 }
@@ -480,37 +573,32 @@ fn pieces(text: &str) -> Vec<&str> {
     }
     out
 }
-// Shape each resulting line as a whole, preserving ligatures and joining inside long words.
-fn break_word<'a>(
-    text: &mut Text,
-    word: &'a str,
-    style: &TextStyle,
-    italic: bool,
-    width: f32,
-    used: f32,
-) -> Vec<&'a str> {
+/// The parts of a word wider than a line, as their bytes and letters: each as long as fits.
+/// `xs` are its letters' places, `used` how far the line it starts on is taken.
+fn broken(word: &str, xs: &[f32], width: f32, used: f32) -> Vec<(Range<usize>, Range<usize>)> {
+    let whole = xs[xs.len() - 1];
+    // A word read from the right has its first letter at its far end.
+    let backwards = xs.len() > 2 && xs[0] > xs[xs.len() - 2];
+    let end = if backwards { 0.0 } else { whole };
+    let place = |letter: usize| if letter + 1 == xs.len() { end } else { xs[letter] };
     let mut out = Vec::new();
-    let first = word.graphemes(true).next().unwrap_or("");
-    let first_width = crate::platform::current::caret::attributed(text, first, style, italic).0;
-    let used = if first_width > width - used {
-        0.0
-    } else {
-        used
-    };
-    let (mut start, mut previous) = (0, 0);
+    let (mut start, mut previous) = ((0, 0), (0, 0));
+    let mut used = used;
     for (at, grapheme) in word.grapheme_indices(true) {
-        let end = at + grapheme.len();
+        let here = (at + grapheme.len(), previous.1 + grapheme.chars().count());
+        let advance = (place(here.1) - place(start.1)).abs();
+        if at == 0 && advance > width - used {
+            used = 0.0;
+        }
         let room = if out.is_empty() { width - used } else { width }.max(1.0);
-        let advance =
-            crate::platform::current::caret::attributed(text, &word[start..end], style, italic).0;
-        if advance > room && previous > start {
-            out.push(&word[start..previous]);
+        if advance > room && previous.0 > start.0 {
+            out.push((start.0..previous.0, start.1..previous.1));
             start = previous;
         }
-        previous = end;
+        previous = here;
     }
-    if start < word.len() {
-        out.push(&word[start..]);
+    if start.0 < word.len() {
+        out.push((start.0..word.len(), start.1..xs.len() - 1));
     }
     out
 }
@@ -524,7 +612,8 @@ mod tests {
         let mut text = Text::new().unwrap();
         let base = TextStyle::new("Segoe UI", 16.0);
         let runs = [Run::new("افتح "), Run::new("Glaze Notes ").bold(), Run::new("الآن")];
-        let out = layout(&mut text, &runs, &base, 24.0, 1.0, 1000.0);
+        let shaped = words(&mut text, &runs, &base, 24.0, 1.0);
+        let out = layout(&mut text, &shaped, &runs, 1000.0);
         assert!(out.rtl);
         let left: Vec<f32> = out.fragments.iter().map(|f| f.rect.left).collect();
         // Read from the right: the first word, the English words left to right, the last word.
@@ -535,6 +624,39 @@ mod tests {
             let edges = crate::platform::current::caret::attributed(&mut text, &f.run.text, &f.style, false).3;
             assert!((edges[1] - f.rect.width()).abs() < 1.0, "{:?} {:?}", f.run.text, f.rect);
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn words_shaped_together_are_set_like_words_alone() {
+        let mut text = Text::new().unwrap();
+        let base = TextStyle::new("Segoe UI", 15.0);
+        let runs = [
+            Run::new("A paragraph of several "),
+            Run::new("bold words ").bold(),
+            Run::new("and a_very_long_word_without_any_room_to_break_it.\nThen more, 漢字 too."),
+        ];
+        let shaped = words(&mut text, &runs, &base, 22.0, 1.0);
+        for width in [1000.0, 180.0, 60.0] {
+            let set = layout(&mut text, &shaped, &runs, width);
+            // Nothing is lost, and only a space may hang past the edge.
+            let whole: String = set.shape.lines.iter().map(|l| &*l.drawn).collect();
+            assert_eq!(whole, runs.iter().map(|r| &*r.text).collect::<String>().replace('\n', ""));
+            for line in &set.shape.lines {
+                let ink = line.drawn.trim_end().chars().count();
+                assert!(line.stops[ink + 1].1 <= width + 0.5, "{:?} at {width}", line.drawn);
+            }
+            for f in &set.fragments {
+                let alone = text.measure(&f.run.text, &f.style).0;
+                assert!((alone - f.rect.width()).abs() < 1.0, "{:?} is {alone}, not {}", f.run.text, f.rect.width());
+            }
+        }
+        // One piece per run and line, except words that need another font.
+        let one = layout(&mut text, &shaped, &runs, 1000.0);
+        let first: Vec<_> = one.fragments.iter().filter(|f| f.line == 0).map(|f| &*f.run.text).collect();
+        assert_eq!(first.len(), 3, "{first:?}");
+        // Tried at no width at all, every letter gets a line.
+        let least = layout(&mut text, &shaped, &runs[..], 1.0);
+        assert!(least.shape.lines.iter().all(|l| l.drawn.trim_end().chars().count() <= 1));
     }
     #[test]
     fn punctuation_stays_attached_and_hard_breaks_keep_their_offsets() {

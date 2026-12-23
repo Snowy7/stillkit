@@ -49,6 +49,8 @@ pub mod motion;
 pub use platform::current::render;
 pub mod reveal;
 mod scene;
+#[cfg(windows)]
+mod moved;
 pub mod paint;
 mod shadow;
 mod blur;

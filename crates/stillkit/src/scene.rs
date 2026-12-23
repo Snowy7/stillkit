@@ -604,12 +604,8 @@ impl DisplayList {
     /// Disjoint damage for dashboards: a CPU and network change need not redraw the labels
     /// or meters between them. Layered-window presentation still happens just once.
     pub fn damage_regions(&self, old: &DisplayList) -> Vec<Rect> {
-        let mut regions = Vec::new();
-        collect_damage(&old.ops, &self.ops, None, &mut regions);
-        backdrop_damage(&self.ops, &mut regions);
-        backdrop_damage(&old.ops, &mut regions);
         let mut merged: Vec<Rect> = Vec::new();
-        for mut rect in regions {
+        for mut rect in damaged(&old.ops, &self.ops) {
             while let Some(index) = merged
                 .iter()
                 .position(|old| old.inflate(1.0).intersects(&rect))
@@ -623,6 +619,15 @@ impl DisplayList {
         }
         merged
     }
+}
+
+/// Everything to redraw to go from `old` to `new`, where a region may be in another.
+pub(crate) fn damaged(old: &[Op], new: &[Op]) -> Vec<Rect> {
+    let mut regions = Vec::new();
+    collect_damage(old, new, None, &mut regions);
+    backdrop_damage(new, &mut regions);
+    backdrop_damage(old, &mut regions);
+    regions
 }
 
 /// The changed middle of two op lists: their equal start and end trimmed, so an op inserted
@@ -849,11 +854,7 @@ fn backdrop_damage(ops: &[Op], regions: &mut Vec<Rect>) {
 }
 
 fn damage_ops(old: &[Op], new: &[Op]) -> Option<Rect> {
-    let mut regions = Vec::new();
-    collect_damage(old, new, None, &mut regions);
-    backdrop_damage(new, &mut regions);
-    backdrop_damage(old, &mut regions);
-    regions.into_iter().reduce(Rect::union)
+    damaged(old, new).into_iter().reduce(Rect::union)
 }
 
 #[cfg(test)]

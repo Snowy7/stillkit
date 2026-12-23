@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- App windows copy the pixels a scroll moved and draw only what came into view.
+- Attributed text is shaped once per run and wrapped by arithmetic, instead of shaping every word at every width a layout tries. Neighbouring words of a run draw as one piece, an unchanged paragraph keeps its shape across view runs, and italic text has cached layouts of its own.
 - Virtual lists build half a viewport out of sight on each side instead of a whole one, assume an ordinary window before the first layout instead of 64 rows, and build the rows of a window that grew taller in the same frame.
 - `Surface::rest` and `LayeredApp::rest` free an app window's pixels while nothing moves; Windows keeps showing the last frame.
 - Rounding a whole app window no longer needs a second surface of its size.

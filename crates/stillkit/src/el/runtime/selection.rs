@@ -15,10 +15,23 @@ pub(super) struct Display {
     pub field: Field,
     id: u64,
     rich: Option<super::super::rich::Layout>,
+    /// What the shape was made from. Shaping a paragraph measures every word of it, so it is
+    /// done again only when one of these changes, not on every run of the view.
+    made: Option<Made>,
     selectable: bool,
     doc: u64,
     start: usize,
     align: super::super::element::TextAlign,
+}
+
+#[derive(PartialEq)]
+struct Made {
+    runs: Vec<super::super::rich::Run>,
+    style: crate::TextStyle,
+    line: f32,
+    scale: f32,
+    width: f32,
+    wrap: Option<usize>,
 }
 
 impl Display {
@@ -100,6 +113,7 @@ impl<S> Runtime<S> {
                 field: Field::new(text),
                 id: l.id,
                 rich: None,
+                made: None,
                 selectable: el.selectable,
                 doc,
                 start,
@@ -109,9 +123,14 @@ impl<S> Runtime<S> {
             d.selectable = el.selectable;
             d.start = start;
             d.align = face.align;
-            d.field.ed.set_text(text);
             let style = face.style(&self.theme, self.scale);
             let line = face.line(&self.theme, self.scale);
+            let (scale, width) = (self.scale, l.rect.width());
+            let same = *d.field.ed.text == **text
+                && d.made.as_ref().is_some_and(|m| {
+                    m.runs == *runs && m.style == style && (m.line, m.scale, m.width, m.wrap) == (line, scale, width, *wrap)
+                });
+            d.field.ed.set_text(text);
             d.field.look = Some(Look {
                 style: style.clone(),
                 line,
@@ -121,15 +140,24 @@ impl<S> Runtime<S> {
                 rect: l.rect,
                 content: l.rect,
             });
-            d.field.shape = super::super::field::shape(
-                &mut self.ui.text,
-                text,
-                d.field.look.as_ref().expect("display look"),
-                Some(l.rect.width()),
-            );
-            d.rich = (!runs.is_empty()).then(|| super::super::rich::layout(&mut self.ui.text, runs, &style, line, self.scale, l.rect.width()));
-            if let Some(rich) = &d.rich { d.field.shape = rich.shape.clone(); d.field.look.as_mut().expect("rich look").line = rich.shape.line; d.align = rich.align(d.align); }
-            d.field.shape.lines.truncate(wrap.unwrap_or(usize::MAX));
+            let look = d.field.look.as_mut().expect("display look");
+            if !same {
+                d.rich = (!runs.is_empty()).then(|| {
+                    let measured = self.layout.words(l.id);
+                    let words = measured.unwrap_or_else(|| super::super::rich::words(&mut self.ui.text, runs, &style, line, scale));
+                    super::super::rich::layout(&mut self.ui.text, &words, runs, width)
+                });
+                d.field.shape = match &d.rich {
+                    Some(rich) => rich.shape.clone(),
+                    None => super::super::field::shape(&mut self.ui.text, text, look, Some(width)),
+                };
+                d.field.shape.lines.truncate(wrap.unwrap_or(usize::MAX));
+                d.made = Some(Made { runs: runs.clone(), style, line, scale, width, wrap: *wrap });
+            }
+            if let Some(rich) = &d.rich {
+                look.line = rich.shape.line;
+                d.align = rich.align(d.align);
+            }
         }
         self.display.retain(|id, _| seen.contains(id));
         self.documents.retain(|id, _| texts.contains_key(id));
@@ -430,3 +458,29 @@ pub(super) fn paint(f: &mut Frame, d: &Display, rect: Rect, ink: Rgba) {
 }
 
 fn link_id(id: u64, index: usize) -> crate::HitId { (id as u32).wrapping_add(0x80000000).wrapping_add(index as u32) }
+
+#[test]
+fn unchanged_words_are_shaped_once() {
+    use super::super::{Run, col, rich_text, text};
+    let view = |n: &u32| {
+        let words = if *n < 2 { "Some words that take two lines" } else { "Others" };
+        col().w_full().child(rich_text([Run::new(words)]).w_full().selectable()).child(text(n.to_string()))
+    };
+    let theme = crate::Theme::solid(crate::Scheme::Dark, crate::theme::SYSTEM_BLUE);
+    let mut rt = Runtime::new(0, view, theme, (120, 200), 1.0).unwrap();
+    rt.frame(Duration::ZERO);
+    let shape = |rt: &Runtime<u32>| {
+        let lines = &rt.display.values().next().unwrap().field.shape.lines;
+        (lines.as_ptr(), lines.len())
+    };
+    let first = shape(&rt);
+    rt.update(|n| *n = 1);
+    rt.frame(Duration::from_millis(16));
+    assert_eq!(shape(&rt), first, "another run of the view keeps it");
+    rt.resize((600, 200));
+    rt.frame(Duration::from_millis(16));
+    assert_eq!(shape(&rt).1, 1, "a new width lays it out again");
+    rt.update(|n| *n = 2);
+    rt.frame(Duration::from_millis(16));
+    assert_eq!(&*rt.display.values().next().unwrap().field.shape.lines[0].drawn, "Others");
+}

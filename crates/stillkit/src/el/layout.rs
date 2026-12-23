@@ -19,7 +19,7 @@ use super::token;
 use crate::{HitId, Rect, Text, TextStyle, Theme};
 
 /// What a leaf measures through: text, through the shared [`Text`] cache.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Measure {
     text: Arc<str>,
     style: TextStyle,
@@ -28,6 +28,16 @@ pub(crate) struct Measure {
     selectable: bool,
     runs: Vec<super::rich::Run>,
     scale: f32,
+    /// The runs once shaped, for the several widths a layout tries.
+    words: Option<super::rich::Words>,
+}
+
+impl PartialEq for Measure {
+    fn eq(&self, other: &Self) -> bool {
+        let same = (&self.text, &self.style, self.line, self.wrap, self.selectable, self.scale)
+            == (&other.text, &other.style, other.line, other.wrap, other.selectable, other.scale);
+        same && self.runs == other.runs
+    }
 }
 
 /// An element's nodes. Their styles and texts are Taffy's to keep: a style is half a kilobyte,
@@ -109,6 +119,12 @@ impl Layout {
             #[cfg(feature = "inspect")]
             inspected: None,
         }
+    }
+
+    /// Hands over the shaped words of a paragraph that was measured just now.
+    pub fn words(&mut self, id: u64) -> Option<super::rich::Words> {
+        let node = self.nodes.get(&id)?.node;
+        self.taffy.get_node_context_mut(node)?.words.take()
     }
 
     /// Brings the retained nodes in line with `root` (sized `size` device px) and lays them
@@ -335,10 +351,11 @@ fn scroll_styles(style: Style, axis: Axis) -> (Style, Style) {
 
 impl Measure {
     /// The text's size in device px: one line as wide as it is, or wrapped at the width given.
-    fn size(&self, text: &mut Text, known: Option<f32>, available: AvailableSpace) -> (f32, f32) {
+    fn size(&mut self, text: &mut Text, known: Option<f32>, available: AvailableSpace) -> (f32, f32) {
         if !self.runs.is_empty() {
             let width = known.unwrap_or(match available { AvailableSpace::Definite(w) => w, AvailableSpace::MinContent => 1.0, AvailableSpace::MaxContent => f32::MAX });
-            let layout = super::rich::layout(text, &self.runs, &self.style, self.line, self.scale, width);
+            let words = self.words.get_or_insert_with(|| super::rich::words(text, &self.runs, &self.style, self.line, self.scale));
+            let layout = super::rich::layout(text, words, &self.runs, width);
             let w = layout.shape.lines.iter().flat_map(|l| l.stops.iter().map(|s| s.1)).fold(0.0, f32::max);
             return (w.ceil(), layout.shape.line * layout.shape.lines.len().min(self.wrap.unwrap_or(1)).max(1) as f32);
         }
@@ -379,6 +396,7 @@ fn measure_of<S>(el: &El<S>, cx: &Cx) -> Option<Measure> {
             selectable: false,
             runs: Vec::new(),
             scale: cx.s,
+            words: None,
         });
     }
     let What::Text { text, face, wrap, runs } = &el.what else {
@@ -392,6 +410,7 @@ fn measure_of<S>(el: &El<S>, cx: &Cx) -> Option<Measure> {
         selectable: el.selectable,
         runs: runs.clone(),
         scale: cx.s,
+        words: None,
     })
 }
 
