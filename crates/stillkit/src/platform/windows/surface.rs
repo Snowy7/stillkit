@@ -937,10 +937,7 @@ impl Surface {
     /// Keep a desktop surface and its directly-underlying engine glass in the bottom band.
     /// Returns true only when a z-order repair was necessary. Coordinates never change here.
     pub fn keep_above_desktop(&self) -> Result<bool> {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GW_HWNDNEXT, GW_HWNDPREV, GetWindow, HWND_TOP, IsWindow, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SetWindowPos,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GW_HWNDPREV, GetWindow, HWND_TOP, IsWindow};
         let Some(anchor) = self.shared.desktop else {
             return Ok(false);
         };
@@ -962,25 +959,11 @@ impl Surface {
                 below = GetWindow(window, GW_HWNDNEXT).ok();
             }
             self.shared.restacking.set(true);
-            let result = (|| -> windows::core::Result<()> {
+            let last = GetWindow(anchor, GW_HWNDPREV).unwrap_or(HWND_TOP);
+            let result = put_below(self.hwnd, last).and_then(|()| {
                 let glass = next.filter(|&window| is_desktop_glass(window));
-                let last = GetWindow(anchor, GW_HWNDPREV)
-                    .ok()
-                    .filter(|&w| w != self.hwnd)
-                    .unwrap_or(HWND_TOP);
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                if let Some(glass) = glass {
-                    SetWindowPos(glass, Some(last), 0, 0, 0, 0, flags)?;
-                    let before = GetWindow(glass, GW_HWNDPREV)
-                        .ok()
-                        .filter(|&w| w != self.hwnd)
-                        .unwrap_or(HWND_TOP);
-                    SetWindowPos(self.hwnd, Some(before), 0, 0, 0, 0, flags)?;
-                } else {
-                    SetWindowPos(self.hwnd, Some(last), 0, 0, 0, 0, flags)?;
-                }
-                Ok(())
-            })();
+                glass.map_or(Ok(()), |glass| put_below(glass, self.hwnd))
+            });
             self.shared.restacking.set(false);
             result.context("restacking a desktop surface")?;
         }
@@ -1012,9 +995,7 @@ impl Surface {
 
     /// Put edit chrome above the other desktop surfaces, while leaving every app above it.
     pub fn raise_in_desktop_band(&self) -> Result<()> {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GW_HWNDPREV, GetWindow, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow, HWND_TOP};
         let Some(anchor) = self.shared.desktop else {
             return Ok(());
         };
@@ -1033,15 +1014,7 @@ impl Surface {
             }
             let before = GetWindow(top, GW_HWNDPREV).unwrap_or(HWND_TOP);
             self.shared.restacking.set(true);
-            let result = SetWindowPos(
-                self.hwnd,
-                Some(before),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            let result = put_below(self.hwnd, before);
             self.shared.restacking.set(false);
             result?;
         }
@@ -1305,6 +1278,31 @@ fn scale_of(hwnd: HWND) -> f32 {
     // SAFETY: a query on our own window.
     let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
     if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+/// Puts `window` right below `above`. Windows refuses that when `above` belongs to a program with
+/// more rights than ours: a hidden one is passed over, and below a visible one `window` goes to the
+/// bottom, which is right above the desktop.
+fn put_below(window: HWND, mut above: HWND) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GetWindow, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    // SAFETY: queries, and a move in the z-order alone; a window that is gone is an error.
+    unsafe {
+        while above != window {
+            let result = SetWindowPos(window, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let refused = result.as_ref().is_err_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED);
+            if !refused || above == HWND_TOP || above == HWND_BOTTOM {
+                return result;
+            }
+            above = if IsWindowVisible(above).as_bool() {
+                HWND_BOTTOM
+            } else {
+                GetWindow(above, GW_HWNDPREV).unwrap_or(HWND_TOP)
+            };
+        }
+        Ok(())
+    }
 }
 
 fn desktop_member(window: HWND) -> bool {
@@ -1907,6 +1905,27 @@ fn answers(window: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::POINT;
+
+    /// The window manager's own hidden window stands in for an elevated program's.
+    #[test]
+    fn a_window_goes_below_one_that_refuses_it() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        // SAFETY: a hidden window of this test; the other one is only named as a place.
+        unsafe {
+            let own = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            let above = FindWindowW(w!("Dwm"), None).unwrap();
+            let plain = SetWindowPos(own, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            assert!(plain.is_err(), "Windows allows it here: this shows nothing");
+            super::put_below(own, above).unwrap();
+            let mut below = above;
+            while below != own {
+                below = GetWindow(below, GW_HWNDPREV).expect("just above the one that refused");
+                assert!(below == own || !IsWindowVisible(below).as_bool());
+            }
+            DestroyWindow(own).unwrap();
+        }
+    }
 
     #[test]
     fn a_window_whose_thread_is_busy_does_not_answer() {
