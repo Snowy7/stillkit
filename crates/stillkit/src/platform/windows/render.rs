@@ -618,6 +618,23 @@ impl Painter {
 
 impl Canvas {
     pub(crate) fn new(ui: &Ui, width: u32, height: u32) -> Result<Self> {
+        // SAFETY: a documented call on an object owned by `ui`.
+        let bitmap = unsafe {
+            ui.wic.CreateBitmap(width.max(1), height.max(1), &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
+        };
+        Self::on(ui, bitmap.context("WIC bitmap")?)
+    }
+
+    /// Draws into `pixels` (premultiplied BGRA rows without gaps) instead of memory of its own.
+    ///
+    /// # Safety
+    /// They hold `width * height * 4` bytes for as long as the canvas lives.
+    pub(super) unsafe fn over(ui: &Ui, pixels: *mut u8, width: u32, height: u32) -> Result<Self> {
+        // SAFETY: by this function's own contract; a canvas stays on its thread.
+        Self::on(ui, unsafe { super::over::bitmap(pixels, width, height) })
+    }
+
+    fn on(ui: &Ui, bitmap: IWICBitmap) -> Result<Self> {
         let properties = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -631,15 +648,6 @@ impl Canvas {
         };
         // SAFETY: documented calls on objects owned by `ui` and by the canvas.
         unsafe {
-            let bitmap = ui
-                .wic
-                .CreateBitmap(
-                    width.max(1),
-                    height.max(1),
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapCacheOnLoad,
-                )
-                .context("WIC bitmap")?;
             let target = ui
                 .d2d
                 .CreateWicBitmapRenderTarget(&bitmap, &properties)

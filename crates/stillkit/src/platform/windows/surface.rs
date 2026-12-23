@@ -211,13 +211,13 @@ struct Gpu {
     spacing: f32,
 }
 
-/// The bitmap `UpdateLayeredWindowIndirect` reads: a DIB section selected into a memory DC.
+/// The bitmap `UpdateLayeredWindowIndirect` reads: a DIB section selected into a memory DC. The
+/// canvas draws right into it.
 struct Dib {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     bits: *mut u8,
-    width: u32,
 }
 
 impl Dib {
@@ -249,17 +249,8 @@ impl Dib {
                 bitmap,
                 previous,
                 bits: bits.cast(),
-                width,
             })
         }
-    }
-
-    /// Copies one row of `area` (premultiplied BGRA) into place.
-    fn put_row(&mut self, area: PixelRect, row: u32, bytes: &[u8]) {
-        let stride = self.width as usize * 4;
-        let at = (area.y + row) as usize * stride + area.x as usize * 4;
-        // SAFETY: `area` lies inside the bitmap, so `at..at + bytes.len()` is inside its memory.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.bits.add(at), bytes.len()) };
     }
 }
 
@@ -278,6 +269,7 @@ impl Drop for Dib {
 pub struct Surface {
     hwnd: HWND,
     pub(crate) shared: Rc<Shared>,
+    /// The canvas goes first: it draws into the other's memory.
     pixels: Option<(Canvas, Dib)>,
     shown: DisplayList,
     origin: (i32, i32),
@@ -771,8 +763,11 @@ impl Surface {
         }
         let resized = self.pixels.is_none() || size != self.size;
         if resized {
-            self.pixels = None; // the old bitmaps go before the new ones come
-            self.pixels = Some((Canvas::new(ui, size.0, size.1)?, Dib::new(size.0, size.1)?));
+            self.pixels = None; // the old bitmap goes before the new one comes
+            let dib = Dib::new(size.0, size.1)?;
+            // SAFETY: the DIB has that many pixels, and goes after the canvas (`Surface::pixels`).
+            let canvas = unsafe { Canvas::over(ui, dib.bits, size.0, size.1)? };
+            self.pixels = Some((canvas, dib));
             self.size = size;
         }
         let regions = crate::damage::regions(&list, &self.shown, size, resized, sparse);
@@ -781,9 +776,8 @@ impl Surface {
             .map(|r| r.to_rect())
             .reduce(|a, b| a.union(b))
             .and_then(|r| r.pixels(size.0, size.1));
-        if let (Some(_), Some((canvas, dib))) = (dirty, &mut self.pixels) {
+        if let (Some(_), Some((canvas, _))) = (dirty, &self.pixels) {
             canvas.draw_regions(&mut ui.text, &list, &regions)?;
-            canvas.read_regions(&regions, |area, row, bytes| dib.put_row(area, row, bytes))?;
         }
         if dirty.is_some() || origin != self.origin {
             let source = dirty.map(|area| (self.dib_dc(), area, resized));
