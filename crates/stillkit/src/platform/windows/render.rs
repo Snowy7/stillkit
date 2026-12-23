@@ -505,6 +505,19 @@ pub fn render(ui: &mut Ui, list: &DisplayList, width: u32, height: u32) -> Resul
     })
 }
 
+/// Draws the part of `list` inside `area` on someone else's Direct2D target, such as a page on
+/// its way to a printer, between the target's `BeginDraw` and `EndDraw`. Its transform is kept.
+pub(crate) fn draw_on(ui: &mut Ui, target: &ID2D1RenderTarget, list: &DisplayList, area: Rect) -> Result<()> {
+    // SAFETY: the caller owns the draw scope; the clip is popped before returning.
+    unsafe {
+        let painter = Painter::new(target.clone(), &target.GetFactory()?, &ui.params)?;
+        target.PushAxisAlignedClip(&d2d(area), D2D1_ANTIALIAS_MODE_ALIASED);
+        painter.ops(&mut ui.text, &list.ops, area);
+        target.PopAxisAlignedClip();
+    }
+    Ok(())
+}
+
 /// A WIC bitmap and the software Direct2D target drawing into it.
 pub struct Canvas {
     bitmap: IWICBitmap,

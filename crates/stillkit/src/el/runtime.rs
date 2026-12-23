@@ -2178,6 +2178,21 @@ impl<S> Runtime<S> {
         render(&mut self.ui, &list, size.0, size.1)
     }
 
+    /// Draws the part of the view inside `region` on a Direct2D target of the caller's, between
+    /// its `BeginDraw` and `EndDraw`, with `scale` of its units to a design pixel. On a page
+    /// for a printer, text stays text.
+    #[cfg(windows)]
+    pub fn draw_region(
+        &mut self,
+        target: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+        region: Rect,
+        scale: f32,
+    ) -> Result<()> {
+        let (list, _) = self.region_list(region, scale);
+        let area = Rect::new(0.0, 0.0, region.width() * scale, region.height() * scale);
+        crate::platform::windows::render::draw_on(&mut self.ui, target, &list, area)
+    }
+
     /// The frame's list moved so `region`'s corner is the origin and drawn at `scale`, and
     /// the region's size at that scale, both in device pixels.
     fn region_list(&self, region: Rect, scale: f32) -> (DisplayList, (u32, u32)) {
