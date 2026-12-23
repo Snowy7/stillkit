@@ -1261,7 +1261,7 @@ impl Surface {
         if let Some(app) = &self.shared.app {
             let mut hits = app.hits.borrow_mut();
             hits.clear();
-            hits.extend(list.hits.iter().map(|h| h.rect));
+            hits.extend(list.hits.iter().filter(|h| h.grabs).map(|h| h.rect));
         }
         let events = self.shared.a11y.try_borrow_mut().ok().and_then(|mut a11y| {
             a11y.as_mut()?

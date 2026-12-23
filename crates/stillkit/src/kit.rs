@@ -197,6 +197,7 @@ impl<'a> Frame<'a> {
         }
         self.list.hits.push(Hit {
             shape: None,
+            grabs: true,
             id,
             rect,
             role,
@@ -842,6 +843,7 @@ impl<'a> Frame<'a> {
         // The row's hit goes first, so an accessory button inside it wins.
         let hit = Hit {
             shape: None,
+            grabs: true,
             id: row.id,
             rect,
             role,

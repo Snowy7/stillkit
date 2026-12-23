@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A window is dragged by every part of its caption that takes no press of its own. A page that accepts dropped files, a scrolling tab strip or a label used to hold on to it. `Hit::grabs` says which items keep their presses, and `El::drags_window` marks a band that floats over a picture or a video.
 - `Surface::take_focus` no longer waits for a foreground window that has stopped answering; the thread it was called on used to hang with it.
 - The layout engine is compiled once and not again for every state type: 3 MB less in a program with twelve kinds of windows.
 - Where Arabic or Hebrew meets words read from the left, the space between them stands between them, and no word is drawn past the edge of its line.

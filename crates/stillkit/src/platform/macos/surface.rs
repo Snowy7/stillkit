@@ -452,7 +452,7 @@ impl Surface {
     fn set_hits(&self, list: &DisplayList) {
         let mut hits = self.view.ivars().hits.borrow_mut();
         hits.clear();
-        hits.extend(list.hits.iter().map(|h| h.rect));
+        hits.extend(list.hits.iter().filter(|h| h.grabs).map(|h| h.rect));
         drop(hits);
         let events = self.view.ivars().a11y.try_borrow_mut().ok().and_then(|mut a| {
             a.as_mut()?.update(&list.hits, list.focus, &self.semantics.borrow())

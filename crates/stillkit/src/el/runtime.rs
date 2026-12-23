@@ -2750,6 +2750,11 @@ fn paint_el<S>(
             }
         }
     }
+    if live && el.drags_window {
+        for under in f.list.hits.iter_mut().filter(|h| h.rect.intersects(&rect)) {
+            under.grabs = false;
+        }
+    }
     if live {
         let selected = el.sem.selected == Some(true) || el.sem.checked == Some(true);
         let nav_start = w.nav.len();
@@ -3022,6 +3027,7 @@ fn hit<S>(el: &El<S>, id: HitId, rect: Rect) -> Hit {
         label: label_of(el),
         enabled: !el.sem.disabled,
         actionable: el.interactive() && !el.sem.disabled,
+        grabs: el.grabs(),
         checked: el.sem.checked,
     }
 }

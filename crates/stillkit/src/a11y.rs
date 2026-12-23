@@ -387,6 +387,7 @@ mod tests {
     fn a_field_reads_as_text_runs_with_its_selection() {
         let hit = Hit {
             shape: None,
+            grabs: true,
             id: 7,
             rect: Rect::new(0.0, 0.0, 100.0, 40.0),
             role: Role::MultilineTextInput,

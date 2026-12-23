@@ -576,6 +576,7 @@ fn panel_view<C>(
         }
         hits.push(Hit {
             shape: None,
+            grabs: true,
             id: index as HitId,
             rect: Rect::new(body.left, top, body.width(), row.height),
             role: if checked.is_some() {
@@ -1073,6 +1074,7 @@ impl<C: Clone> Menu<C> {
                     .enumerate()
                     .map(|(i, item)| Hit {
                         shape: None,
+                        grabs: true,
                         id: i as HitId,
                         rect: Rect::default(),
                         role: Role::MenuItem,

@@ -28,6 +28,7 @@ mod tests {
             .enumerate()
             .map(|(i, &enabled)| Hit {
                 shape: None,
+                grabs: true,
                 id: i as HitId * 10,
                 rect: Rect::default(),
                 role: accesskit::Role::MenuItem,

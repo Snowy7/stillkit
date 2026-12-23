@@ -848,6 +848,8 @@ pub struct El<S> {
     pub(crate) quiet: bool,
     /// A window of the host's covers it ([`El::windowed`]).
     pub(crate) windowed: bool,
+    /// The window is dragged by it ([`El::drags_window`]).
+    pub(crate) drags_window: bool,
     pub(crate) selectable: bool,
     pub(crate) on_link: Option<LinkHandler<S>>,
     pub(crate) children: Vec<El<S>>,
@@ -897,6 +899,7 @@ fn new<S>(what: What) -> El<S> {
         cascade: false,
         quiet: false,
         windowed: false,
+        drags_window: false,
         selectable: false,
         on_link: None,
         children: Vec::new(),
@@ -1591,6 +1594,14 @@ impl<S> El<S> {
         self
     }
 
+    /// The window is dragged by this element, such as a title band floating over a picture.
+    /// What it was drawn over gives up its presses there; its own controls keep theirs. Tell the
+    /// surface where it is with [`Surface::set_chrome`](crate::Surface::set_chrome).
+    pub fn drags_window(mut self) -> Self {
+        self.drags_window = true;
+        self
+    }
+
     /// A look it takes while keyboard focus is on it or anywhere inside it (CSS's
     /// `:focus-within`): `.focus_within(|el| el.fill(token::FILL).radius(8.0))`. The fill,
     /// colour, radius, shadow and opacity (below 1) set in `style` replace its own; the rest
@@ -1907,15 +1918,18 @@ impl<S> El<S> {
 
     /// Whether input lands on it (it takes a hit item that can be enabled).
     pub(crate) fn interactive(&self) -> bool {
+        self.grabs() || self.on_wheel.is_some() || self.scrolls().is_some()
+    }
+
+    /// Whether a press on it is its own ([`crate::Hit::grabs`]).
+    pub(crate) fn grabs(&self) -> bool {
         (self.selectable && matches!(self.what, What::Text { .. }))
             || self.on_link.is_some() && matches!(&self.what, What::Text { runs, .. } if runs.iter().any(|r| r.link.is_some()))
             || self.on_press.is_some()
             || self.on_drag.is_some()
             || self.on_pointer.is_some()
-            || self.on_wheel.is_some()
             || self.on_step.is_some()
             || self.sem.focusable
-            || self.scroll.is_some() && matches!(self.what, What::Box(_))
             || self.field().is_some()
     }
 

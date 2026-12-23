@@ -491,6 +491,10 @@ pub struct Hit {
     /// offer assistive technology their actions. A label with a role is enabled but not
     /// actionable; a disabled control is neither.
     pub actionable: bool,
+    /// Presses on it are its own. Where a window is dragged by its caption, everything else
+    /// (words, the empty part of a scrolling strip, a page that takes dropped files) lets the
+    /// drag through. A disabled control keeps its presses.
+    pub grabs: bool,
     /// For check items: whether the mark is on.
     pub checked: Option<bool>,
 }
@@ -541,6 +545,7 @@ impl Hit {
             label: label.into(),
             enabled,
             actionable: enabled,
+            grabs: true,
             checked,
         }
     }
