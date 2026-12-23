@@ -1035,11 +1035,17 @@ impl<'a, A: Clone> Builder<'a, A> {
         let mid = at.y + self.px(10.0);
         // On a dark scheme the on track is near white, so its knob is dark.
         let knob = (on && self.p.dark && self.p.shadow.a > 0.0).then_some(self.p.on_solid);
+        // A palette's hover may be opaque: over an on track it would hide that the switch is on.
+        let over_on = on.then_some(self.p.on_solid);
         let rect = self.kit(
             &[key],
             |t| {
                 if let Some(k) = knob {
                     t.color.knob = k;
+                }
+                if let Some(ink) = over_on {
+                    t.color.hover = ink.with_alpha(0.10);
+                    t.color.pressed = ink.with_alpha(0.18);
                 }
             },
             |f, id| f.switch(id, right, mid, on, label, true),
@@ -2113,6 +2119,36 @@ mod tests {
             },
         );
         assert_ne!(rest.ops, hovered.ops, "the kit's switch shows its hover");
+    }
+
+    /// Studio's hover is opaque; under the pointer an on switch must still look on.
+    #[test]
+    fn an_on_switch_keeps_its_colour_under_the_pointer() {
+        let mut text = Text::new().unwrap();
+        let mut p = Palette::dark();
+        p.hover = hex(0x2a2e39);
+        p.selected = hex(0x313746);
+        let t = Type::new(&text);
+        for pressed in [None, Some(key("s"))] {
+            let input = Input {
+                hover: Some(key("s")),
+                pressed,
+                ..Default::default()
+            };
+            let mut b: Builder<'_, Act> = Builder::new(&mut text, &p, &t, 1.0, &input);
+            let track = b.switch(key("s"), Point::new(0.0, 0.0), true, "S", Act::Flip);
+            let fills: Vec<_> = b
+                .list
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Fill { rect, color, .. } if *rect == track => Some(*color),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(fills[0], p.solid);
+            assert!(fills[1..].iter().all(|wash| wash.a < 0.25), "{fills:?}");
+        }
     }
 
     #[test]
