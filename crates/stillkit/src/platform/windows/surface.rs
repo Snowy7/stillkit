@@ -1138,6 +1138,9 @@ impl Surface {
     /// our input queue to the foreground window's thread for the call (a documented way to
     /// share its foreground right). Neither helps against a shell window holding the
     /// foreground lock: there the click itself must activate us ([`Self::set_click_activates`]).
+    ///
+    /// Attached threads wait for each other, so a foreground window that doesn't answer is left
+    /// alone: this thread would hang with it.
     pub fn take_focus(&self) -> &'static str {
         if self.shared.no_activate.get() {
             return "suppressed";
@@ -1150,9 +1153,13 @@ impl Surface {
                 return "plain";
             }
             let current = GetCurrentThreadId();
-            let owner = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let foreground = GetForegroundWindow();
+            let owner = GetWindowThreadProcessId(foreground, None);
             if owner == 0 || owner == current {
                 return "refused";
+            }
+            if !answers(foreground) {
+                return "the foreground window is busy";
             }
             let attached = AttachThreadInput(current, owner, true).as_bool();
             let _ = SetForegroundWindow(hwnd);
@@ -1890,9 +1897,51 @@ impl Surface {
     }
 }
 
+/// Whether the thread of `window` reads its messages: it is given 200 ms.
+fn answers(window: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    // SAFETY: an empty message, with a limit on the wait.
+    unsafe { SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 200, None).0 != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::POINT;
+
+    #[test]
+    fn a_window_whose_thread_is_busy_does_not_answer() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE};
+        let make = || {
+            // SAFETY: a message-only window of this test, never shown.
+            unsafe {
+                CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)
+            }
+            .unwrap()
+        };
+        let own = make();
+        assert!(super::answers(own));
+        let (made, ready) = mpsc::channel();
+        let (free, busy) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let window = make();
+            made.send(window.0 as isize).unwrap();
+            // Reads no message until it has been asked.
+            let _ = busy.recv_timeout(Duration::from_secs(5));
+            // SAFETY: made on this thread.
+            let _ = unsafe { DestroyWindow(window) };
+        });
+        let window = HWND(ready.recv().unwrap() as _);
+        let start = Instant::now();
+        assert!(!super::answers(window));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        free.send(()).unwrap();
+        thread.join().unwrap();
+        // SAFETY: made on this thread.
+        let _ = unsafe { DestroyWindow(own) };
+    }
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock};
 
     /// A drop as Explorer builds it: a `DROPFILES` header, then nul-separated wide paths.
