@@ -127,6 +127,12 @@ impl LayeredApp {
         self.pixels = None;
     }
 
+    /// Frees the pixels of a window where nothing moves: Windows keeps showing the last frame,
+    /// and the next one is drawn whole.
+    pub fn rest(&mut self) {
+        self.pixels = None;
+    }
+
     /// Present.
     pub fn present(
         &mut self,
@@ -344,6 +350,8 @@ mod tests {
         assert_eq!(surface.client_size(), alpha.size);
         assert_eq!(alpha.offset, (0, 0));
         assert!(!alpha.present(&mut surface, &mut ui, list.clone()).unwrap());
+        alpha.rest();
+        assert!(alpha.present(&mut surface, &mut ui, list.clone()).unwrap(), "drawn whole after a rest");
         surface.place((100, 100, 640, 480));
         let resized = surface.client_size();
         assert_eq!(resized, (640, 480));
@@ -352,7 +360,10 @@ mod tests {
         alpha.set_enabled(false);
         surface.release();
         let restored = surface.client_size();
-        surface.present(&mut ui, (0, 0), restored, list).unwrap();
+        surface.present(&mut ui, (0, 0), restored, list.clone()).unwrap();
+        assert!(!surface.present(&mut ui, (0, 0), restored, list.clone()).unwrap());
+        surface.rest();
+        assert!(surface.present(&mut ui, (0, 0), restored, list).unwrap(), "drawn whole after a rest");
         assert!(restored.0 <= resized.0 && restored.1 <= resized.1);
     }
 

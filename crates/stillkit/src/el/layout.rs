@@ -30,12 +30,12 @@ pub(crate) struct Measure {
     scale: f32,
 }
 
+/// An element's nodes. Their styles and texts are Taffy's to keep: a style is half a kilobyte,
+/// and a second copy of each made this the largest table of a window.
 struct Retained {
     node: NodeId,
-    style: Style,
-    measure: Option<Measure>,
-    /// A scroll view's content node (its children hang from it) and its style.
-    content: Option<(NodeId, Style)>,
+    /// A scroll view's content node (its children hang from it).
+    content: Option<NodeId>,
     children: Vec<NodeId>,
     seen: u64,
 }
@@ -172,7 +172,7 @@ impl Layout {
             let l = self.taffy.layout(node).copied().unwrap_or_default();
             let base = at.map_or((0.0, 0.0), |p| origin[p]);
             let (x, y) = (base.0 + l.location.x, base.1 + l.location.y);
-            let content = self.nodes.get(&id).and_then(|r| r.content.as_ref()).map(|(c, _)| *c);
+            let content = self.nodes.get(&id).and_then(|r| r.content);
             let inner = content.and_then(|c| self.taffy.layout(c).ok().copied());
             origin.push(inner.map_or((x, y), |c| (x + c.location.x, y + c.location.y)));
             laid.push(Laid {
@@ -233,25 +233,20 @@ impl Layout {
         let node = match self.nodes.get_mut(&id) {
             Some(r) => {
                 let mut touched = false;
-                if r.style != style {
-                    let _ = self.taffy.set_style(r.node, style.clone());
-                    r.style = style;
-                    touched = true;
+                for (node, new) in [(Some(r.node), Some(style)), (r.content, content)] {
+                    if let (Some(node), Some(new)) = (node, new)
+                        && self.taffy.style(node).is_ok_and(|old| *old != new)
+                    {
+                        let _ = self.taffy.set_style(node, new);
+                        touched = true;
+                    }
                 }
-                if let (Some((node, old)), Some(new)) = (&mut r.content, content)
-                    && *old != new
-                {
-                    let _ = self.taffy.set_style(*node, new.clone());
-                    *old = new;
-                    touched = true;
-                }
-                if r.measure != measure {
-                    let _ = self.taffy.set_node_context(r.node, measure.clone());
-                    r.measure = measure;
+                if self.taffy.get_node_context(r.node) != measure.as_ref() {
+                    let _ = self.taffy.set_node_context(r.node, measure);
                     touched = true;
                 }
                 if r.children != children {
-                    let parent = r.content.as_ref().map_or(r.node, |(c, _)| *c);
+                    let parent = r.content.unwrap_or(r.node);
                     let _ = self.taffy.set_children(parent, &children);
                     r.children = children;
                     touched = true;
@@ -262,21 +257,19 @@ impl Layout {
             }
             None => {
                 let made = "taffy nodes are created in memory";
-                let (node, content) = match (&measure, content) {
-                    (Some(m), _) => (self.taffy.new_leaf_with_context(style.clone(), m.clone()).expect(made), None),
+                let (node, content) = match (measure, content) {
+                    (Some(m), _) => (self.taffy.new_leaf_with_context(style, m).expect(made), None),
                     (None, Some(inner)) => {
-                        let c = self.taffy.new_with_children(inner.clone(), &children).expect(made);
-                        (self.taffy.new_with_children(style.clone(), &[c]).expect(made), Some((c, inner)))
+                        let c = self.taffy.new_with_children(inner, &children).expect(made);
+                        (self.taffy.new_with_children(style, &[c]).expect(made), Some(c))
                     }
-                    (None, None) => (self.taffy.new_with_children(style.clone(), &children).expect(made), None),
+                    (None, None) => (self.taffy.new_with_children(style, &children).expect(made), None),
                 };
                 self.touched += 1;
                 self.nodes.insert(
                     id,
                     Retained {
                         node,
-                        style,
-                        measure,
                         content,
                         children,
                         seen: generation,
@@ -291,8 +284,8 @@ impl Layout {
 }
 
 fn drop_nodes(taffy: &mut TaffyTree<Measure>, r: &Retained) {
-    if let Some((content, _)) = &r.content {
-        let _ = taffy.remove(*content);
+    if let Some(content) = r.content {
+        let _ = taffy.remove(content);
     }
     let _ = taffy.remove(r.node);
 }

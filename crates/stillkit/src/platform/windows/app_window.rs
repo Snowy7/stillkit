@@ -113,6 +113,8 @@ pub(crate) struct AppShared {
     /// The pixels on screen, kept to repaint what Windows uncovers.
     canvas: RefCell<Option<Canvas>>,
     pub(crate) size: Cell<(u32, u32)>,
+    /// The canvas was let go while nothing moved ([`Surface::rest`]).
+    resting: Cell<bool>,
     /// Fills what the canvas doesn't cover yet (a frame mid-resize).
     background: Cell<Rgba>,
     /// Inside Windows' modal size/move loop.
@@ -137,6 +139,7 @@ impl AppShared {
             hits: RefCell::new(Vec::new()),
             canvas: RefCell::new(None),
             size: Cell::new((0, 0)),
+            resting: Cell::new(false),
             background: Cell::new(Rgba::new(0.04, 0.04, 0.04, 1.0)),
             sizing: Cell::new(false),
             pressed: Cell::new(0),
@@ -417,6 +420,13 @@ pub(crate) fn message(
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_PAINT if app.resting.get() => {
+            // What is shown stays until the whole frame is drawn again, which this asks for.
+            // SAFETY: marks our own window as painted.
+            unsafe { let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None); }
+            push(id, Event::VisibilityChanged);
+            Some(LRESULT(0))
+        }
         WM_PAINT => {
             paint(app, hwnd);
             Some(LRESULT(0))
@@ -640,6 +650,7 @@ impl Surface {
         if resized {
             *app.canvas.borrow_mut() = None; // the old pixels go before the new ones come
             *app.canvas.borrow_mut() = Some(Canvas::new(ui, size.0, size.1)?);
+            app.resting.set(false);
             app.size.set(size);
         }
         let dirty = if resized {
@@ -656,6 +667,13 @@ impl Surface {
         }
         self.set_shown(list);
         Ok(dirty.is_some())
+    }
+
+    /// Frees the pixels of an app window where nothing moves: Windows keeps showing the last
+    /// frame, which still takes clicks, and the next one is drawn whole.
+    pub fn rest(&mut self) {
+        self.app().release_canvas();
+        self.app().resting.set(true);
     }
 
     /// Where the window's frame is, in screen pixels: `(x, y, width, height)`.
