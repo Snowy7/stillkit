@@ -66,21 +66,14 @@ impl<S> Runtime<S> {
             if !held {
                 field.taken = Some(field.ed.mark());
             }
-            let pad = |k: usize| el.sizing.pad[k].map_or(0.0, |p| (p.resolve(theme) * s).round());
-            let r = l.rect;
-            let content = Rect::new(
-                r.left + pad(3),
-                r.top + pad(0),
-                (r.width() - pad(1) - pad(3)).max(0.0),
-                (r.height() - pad(0) - pad(2)).max(0.0),
-            );
+            let content = el.sizing.content(l.rect, theme, s);
             field.look = Some(Look {
                 style: spec.face.style(theme, s),
                 line: spec.face.line(theme, s),
                 ink: el.look.color.unwrap_or(token::LABEL).resolve(theme),
                 multiline: spec.multiline,
                 secure: spec.secure,
-                rect: r,
+                rect: l.rect,
                 content,
             });
             field.reshape(&mut self.ui.text);

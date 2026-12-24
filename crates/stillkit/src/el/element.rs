@@ -655,6 +655,19 @@ pub(crate) struct Sizing {
     pub flow_wrap: bool,
 }
 
+impl Sizing {
+    /// An element's content box: `rect` less its padding, `s` device px to a DIP.
+    pub fn content(&self, rect: Rect, theme: &Theme, s: f32) -> Rect {
+        let [top, right, bottom, left] = self.pad.map(|p| p.map_or(0.0, |p| (p.resolve(theme) * s).round()));
+        Rect::new(
+            rect.left + left,
+            rect.top + top,
+            (rect.width() - left - right).max(0.0),
+            (rect.height() - top - bottom).max(0.0),
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Look {
     pub blur: f32,

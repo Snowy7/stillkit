@@ -116,6 +116,23 @@ fn text_takes_its_own_face_and_alignment() {
     assert!(mono.height() >= 40.0, "the line grows with the size: {mono:?}");
 }
 
+fn hinted(_: &()) -> El<()> {
+    col().w(120.0).child(text("Wrapped words stay inside their padding").key("hint").wrap(4).pad_x(18.0).pad_y(8.0))
+}
+
+#[test]
+fn wrapped_text_keeps_its_padding() {
+    let rt = runtime(hinted);
+    let hint = rt.find("hint").unwrap();
+    let lines: Vec<_> =
+        rt.list().ops.iter().filter_map(|op| if let Op::Text { rect, .. } = op { Some(*rect) } else { None }).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    for line in lines {
+        assert!(line.left >= hint.left + 36.0 && line.right <= hint.right - 36.0, "{line:?} in {hint:?}");
+        assert!(line.top >= hint.top + 16.0 && line.bottom <= hint.bottom - 16.0, "{line:?} in {hint:?}");
+    }
+}
+
 fn shaped(_: &()) -> El<()> {
     row().pad(10.0).gap(10.0)
         .child(el().key("split").w(8.0).h(100.0).on_drag(|_, _, _| {}).cursor(Cursor::ResizeHorizontal))

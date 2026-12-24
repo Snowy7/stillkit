@@ -345,7 +345,8 @@ impl TextField {
         // SAFETY: services are alive on the creating UI thread.
         let _ = unsafe { self.inner.services.OnTxPropertyBitsChange(TXTBIT_RICHTEXT, TXTBIT_RICHTEXT) };
     }
-    /// RichEdit's own object model of the text, for its looks and places.
+    /// RichEdit's own object model of the text, for its looks and places. Let go of it before the
+    /// last clone of this field: RichEdit calls its host, which the field owns, on its way out.
     pub fn document(&self) -> Option<windows::Win32::UI::Controls::RichEdit::ITextDocument> {
         self.inner.services.cast().ok()
     }

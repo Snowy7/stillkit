@@ -170,7 +170,7 @@ impl Layout {
                     let Some(m) = measure else {
                         return taffy::Size::ZERO;
                     };
-                    let (w, h) = m.size(text, known.width, available.width);
+                    let (w, h) = m.size(text, available.width);
                     taffy::Size {
                         width: known.width.unwrap_or(w),
                         height: known.height.unwrap_or(h),
@@ -360,10 +360,11 @@ fn scroll_styles(style: Style, axis: Axis) -> (Style, Style) {
 }
 
 impl Measure {
-    /// The text's size in device px: one line as wide as it is, or wrapped at the width given.
-    fn size(&mut self, text: &mut Text, known: Option<f32>, available: AvailableSpace) -> (f32, f32) {
+    /// The text's size in device px: one line as wide as it is, or wrapped at the width given:
+    /// the content box's (a known width would have the padding in it).
+    fn size(&mut self, text: &mut Text, available: AvailableSpace) -> (f32, f32) {
         if !self.runs.is_empty() {
-            let width = known.unwrap_or(match available { AvailableSpace::Definite(w) => w, AvailableSpace::MinContent => 1.0, AvailableSpace::MaxContent => f32::MAX });
+            let width = match available { AvailableSpace::Definite(w) => w, AvailableSpace::MinContent => 1.0, AvailableSpace::MaxContent => f32::MAX };
             let words = self.words.get_or_insert_with(|| super::rich::words(text, &self.runs, &self.style, self.line, self.scale));
             let layout = super::rich::layout(text, words, &self.runs, width);
             let w = layout.shape.lines.iter().flat_map(|l| l.stops.iter().map(|s| s.1)).fold(0.0, f32::max);
@@ -373,11 +374,11 @@ impl Measure {
         let Some(lines) = self.wrap else {
             return (w.ceil(), self.line);
         };
-        let width = known.unwrap_or(match available {
+        let width = match available {
             AvailableSpace::Definite(width) => width.min(w.ceil()),
             AvailableSpace::MaxContent => w.ceil(),
             AvailableSpace::MinContent => 0.0,
-        });
+        };
         if self.selectable {
             let look = super::field::Look { style: self.style.clone(), line: self.line, ink: crate::Rgba::TRANSPARENT,
                 multiline: true, secure: false, rect: Rect::new(0.0, 0.0, width, 0.0), content: Rect::new(0.0, 0.0, width, 0.0) };

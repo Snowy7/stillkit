@@ -2727,7 +2727,9 @@ fn paint_el<S>(
                 color: ink,
             });
         }
-        What::Text { text, face, wrap: Some(lines), .. } => paragraph(f, rect, text, face, ink, *lines),
+        What::Text { text, face, wrap: Some(lines), .. } => {
+            paragraph(f, el.sizing.content(rect, theme, s), text, face, ink, *lines)
+        }
         What::Icon(icon) => f.icon(rect, *icon, rect.width().min(rect.height()) / s, ink),
         What::Image(image) if radius > 0.0 => f.push(Op::RoundedImage {
             rect,
