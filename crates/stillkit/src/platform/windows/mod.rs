@@ -29,7 +29,7 @@ pub mod watch;
 pub use render::{Image, Ui};
 pub use surface::{Event, Kind, Surface, SurfaceId, next_event};
 pub use text::Text;
-pub use text_field::TextField;
+pub use text_field::{FieldInput, TextField};
 /// Icons services.
 pub mod icons;
 pub use render::Canvas as Renderer;

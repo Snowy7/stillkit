@@ -1145,6 +1145,10 @@ impl Painter {
                     if let Err(e) = field.draw(t, *rect) {
                         log::error!("text field: {e:#}");
                     }
+                    if let Some((caret, c)) = field.drawn_caret(*rect) {
+                        brush.SetColor(&color(c));
+                        t.FillRectangle(&d2d(caret), brush);
+                    }
                 }
                 Op::Gradient { rect, radius, width, gradient,
                 } => {

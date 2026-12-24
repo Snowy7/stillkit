@@ -953,7 +953,7 @@ impl Surface {
                 if window == anchor {
                     return Ok(false);
                 }
-                if !desktop_member(window) {
+                if !in_desktop_band(window) {
                     break;
                 }
                 below = GetWindow(window, GW_HWNDNEXT).ok();
@@ -984,7 +984,7 @@ impl Surface {
                 if window == anchor {
                     return true;
                 }
-                if !desktop_member(window) {
+                if !in_desktop_band(window) {
                     return false;
                 }
                 next = GetWindow(window, GW_HWNDNEXT).ok();
@@ -1002,12 +1002,15 @@ impl Surface {
         // SAFETY: z-order queries and moves on our own window. The guard permits this explicit
         // repair through WM_WINDOWPOSCHANGING, which otherwise refuses automatic raises.
         unsafe {
-            let mut top = anchor;
-            while let Ok(previous) = GetWindow(top, GW_HWNDPREV) {
-                if !desktop_member(previous) {
+            let (mut top, mut at) = (anchor, anchor);
+            while let Ok(previous) = GetWindow(at, GW_HWNDPREV) {
+                if !in_desktop_band(previous) {
                     break;
                 }
-                top = previous;
+                if desktop_member(previous) {
+                    top = previous;
+                }
+                at = previous;
             }
             if top == self.hwnd {
                 return Ok(());
@@ -1305,6 +1308,14 @@ fn put_below(window: HWND, mut above: HWND) -> windows::core::Result<()> {
     }
 }
 
+/// Whether `window` leaves the desktop band whole: a member of it, or one that isn't shown. A
+/// hidden window can lie anywhere in the order and covers nothing (a console program's helper
+/// window ends up right over the desktop).
+fn in_desktop_band(window: HWND) -> bool {
+    // SAFETY: read-only query of a live or recently destroyed window handle.
+    desktop_member(window) || !unsafe { IsWindowVisible(window) }.as_bool()
+}
+
 fn desktop_member(window: HWND) -> bool {
     // SAFETY: read-only query of a live or recently destroyed window handle.
     unsafe {
@@ -1477,6 +1488,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_LBUTTONDOWN && in_field && !focused {
             field.focus();
         }
+        // The app's own say in what a key or a press means in its field.
+        if !field.is_el() {
+            use super::text_field::FieldInput;
+            use windows::Win32::UI::WindowsAndMessaging::{WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN};
+            let taken = match msg {
+                WM_KEYDOWN | WM_SYSKEYDOWN if focused => {
+                    field.filtered(FieldInput::Key(wparam.0 as u16, super::host::modifiers()))
+                }
+                WM_CHAR if focused => field.eaten(wparam.0),
+                WM_LBUTTONDOWN if in_field => {
+                    field.filtered(FieldInput::Press(field_point.x, field_point.y, super::host::modifiers()))
+                }
+                // A menu is the app's to show.
+                WM_RBUTTONDOWN | WM_RBUTTONUP if in_field => {
+                    if msg == WM_RBUTTONUP {
+                        push(id, Event::Release(pointer(hwnd, lparam), Button::Right));
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if taken {
+                return LRESULT(0);
+            }
+        }
         // An `el` field takes the keys `el`'s policy gives it (crate::el::edit::command); the
         // rest go to the app as keys, untouched by RichEdit.
         let mut refused = false;
@@ -1508,29 +1544,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push(id, Event::TextSubmit);
             return LRESULT(0);
         }
-        // A one-line field has no use for Tab, Up, Down, Page Up or Page Down: they stay the
-        // app's (moving focus, or through a list of results under a search field).
-        if msg == WM_KEYDOWN
-            && focused
-            && !field.multiline()
-            && !field.is_el()
-            && matches!(wparam.0, 0x09 | 0x21 | 0x22 | 0x26 | 0x28)
-        {
-            push(id, Event::Key(wparam.0 as u16));
-            return LRESULT(0);
-        }
         if msg == WM_CHAR && focused && wparam.0 == 13 && !field.multiline() {
             return LRESULT(0);
         }
-        // A single line has no use for Up, Down, Tab and the page keys: they move the
-        // selection of whatever the field filters (the launcher's results).
-        const NAVIGATION: [usize; 5] = [0x26, 0x28, 0x09, 0x21, 0x22];
+        // A single line has no use for Tab and the page keys, nor for Up and Down unless it goes
+        // on below, nor an empty one for Left and Right: they stay the app's (moving the focus,
+        // or through a list of results under a search field).
         if focused && !field.multiline() && !field.is_el() {
-            if msg == WM_KEYDOWN
-                && (NAVIGATION.contains(&wparam.0)
-                    || ([0x25, 0x27].contains(&wparam.0)
-                        && field.text().is_ok_and(|text| text.is_empty())))
-            {
+            let apps = match wparam.0 {
+                0x09 | 0x21 | 0x22 => true,
+                0x26 | 0x28 => !field.wraps(),
+                0x25 | 0x27 => field.text().is_ok_and(|text| text.is_empty()),
+                _ => false,
+            };
+            if msg == WM_KEYDOWN && apps {
                 push(id, Event::Key(wparam.0 as u16));
                 return LRESULT(0);
             }
@@ -1924,6 +1951,32 @@ mod tests {
                 assert!(below == own || !IsWindowVisible(below).as_bool());
             }
             DestroyWindow(own).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_over_the_desktop_does_not_split_the_band() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        // SAFETY: hidden windows of this test. The first stands in for the desktop, the second
+        // for a console program's helper right over it.
+        unsafe {
+            let hidden = || CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            let (desktop, helper) = (hidden(), hidden());
+            let surface = || super::Surface::new(super::Kind::DesktopChild { parent: desktop }, "band", crate::Role::Pane).unwrap();
+            let (first, second) = (surface(), surface());
+            super::put_below(helper, GetWindow(desktop, GW_HWNDPREV).unwrap_or(HWND_TOP)).unwrap();
+            first.raise_in_desktop_band().unwrap();
+            second.raise_in_desktop_band().unwrap();
+            assert!(first.desktop_order_valid() && second.desktop_order_valid());
+            let mut below = second.hwnd();
+            while below != first.hwnd() {
+                assert_ne!(below, desktop, "raised last, but under the other one");
+                below = GetWindow(below, GW_HWNDNEXT).unwrap();
+            }
+            drop((first, second));
+            DestroyWindow(helper).unwrap();
+            DestroyWindow(desktop).unwrap();
         }
     }
 

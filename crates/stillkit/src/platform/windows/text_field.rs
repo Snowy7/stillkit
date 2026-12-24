@@ -56,6 +56,8 @@ impl HostVTable {
     }
 }
 
+/// What light letters are taken to stand on.
+const DARK: u32 = 0x1c1c1c;
 struct State {
     allow_focus: Cell<bool>,
     window: HWND,
@@ -64,11 +66,13 @@ struct State {
     posted: Cell<bool>,
     drawing: Cell<bool>,
     multiline: bool,
+    /// One line that goes on below where it is too long ([`TextField::wrap_line`]).
+    wraps: Cell<bool>,
     format: CHARFORMATW,
     paragraph: PARAFORMAT,
     timers: RefCell<Vec<usize>>,
     /// The caret RichEdit asks for (left, top, width, height) and whether it shows: a layered
-    /// window never shows the system caret, so views draw it from [`TextField::caret`].
+    /// window never shows the system caret, so `Op::TextField` draws it with the text.
     caret: Cell<(i32, i32, i32, i32)>,
     caret_shown: Cell<bool>,
     /// Typing for an `el` field: the surface asks `el`'s key policy which keys it takes, and
@@ -77,6 +81,24 @@ struct State {
     password: Cell<bool>,
     read_only: Cell<bool>,
     limit: Cell<Option<u32>>,
+    /// Formatting per stretch of text ([`TextField::make_rich`]), instead of one for all of it.
+    rich: Cell<bool>,
+    filter: RefCell<Option<Rc<Filter>>>,
+    /// The key now down was taken by the filter: its character goes nowhere.
+    eaten: Cell<bool>,
+    /// Whether the letters are light, on something dark.
+    light: Cell<bool>,
+}
+/// See [`TextField::set_filter`].
+type Filter = dyn Fn(&TextField, FieldInput) -> bool;
+
+/// What a field's filter sees before the field does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FieldInput {
+    /// A key going down, by its virtual-key code.
+    Key(u16, crate::el::Modifiers),
+    /// The left button going down in the field, in the surface's pixels.
+    Press(i32, i32, crate::el::Modifiers),
 }
 impl State {
     fn invalidate(&self) {
@@ -105,6 +127,7 @@ pub struct TextField {
     inner: Rc<Inner>,
 }
 struct Inner {
+    color: Rgba,
     styled: RefCell<Option<(crate::TextStyle, Rgba)>>,
     services: ITextServices2,
     state: Rc<State>,
@@ -146,6 +169,7 @@ impl TextField {
             posted: Cell::new(false),
             drawing: Cell::new(false),
             multiline,
+            wraps: Cell::default(),
             format,
             paragraph: PARAFORMAT {
                 cbSize: size_of::<PARAFORMAT>() as u32,
@@ -158,6 +182,10 @@ impl TextField {
             password: Cell::new(false),
             read_only: Cell::new(false),
             limit: Cell::new(None),
+            rich: Cell::new(false),
+            filter: RefCell::new(None),
+            eaten: Cell::new(false),
+            light: Cell::new(crate::theme::luminance(color) > 0.4),
         });
         let host: TextHost = Host {
             state: state.clone(),
@@ -183,6 +211,7 @@ impl TextField {
         };
         let field = Self {
             inner: Rc::new(Inner {
+                color,
                 styled: RefCell::new(None),
                 services,
                 state,
@@ -208,6 +237,23 @@ impl TextField {
         (state.caret_shown.get() && h > 0)
             .then(|| Rect::new(x as f32, y as f32, w.max(1) as f32, h as f32))
     }
+    /// The caret as it is drawn with the text in `rect`. An `el` field draws its own.
+    pub(crate) fn drawn_caret(&self, rect: Rect) -> Option<(Rect, Rgba)> {
+        if self.is_el() {
+            return None;
+        }
+        let at = self.inner.state.rect.get();
+        let caret = self.caret()?.offset(rect.left - at.left as f32, rect.top - at.top as f32);
+        let color = self.inner.styled.borrow().as_ref().map_or(self.inner.color, |(_, color)| *color);
+        rect.contains(caret.center()).then_some((caret, color))
+    }
+    /// How far a long text is scrolled, how much of it shows, and how tall it all is, in pixels.
+    pub fn scrolled(&self) -> (f32, f32, f32) {
+        let (mut min, mut max, mut at, mut page, mut on) = (0, 0, 0, 0, BOOL::default());
+        // SAFETY: out parameters for a synchronous query on the field's thread.
+        let _ = unsafe { self.inner.services.TxGetVScroll(&mut min, &mut max, &mut at, &mut page, &mut on) };
+        (at as f32, page as f32, max as f32)
+    }
     /// Revision.
     pub fn revision(&self) -> u64 {
         self.inner.state.revision.get()
@@ -222,16 +268,40 @@ impl TextField {
         let mut format = self.inner.state.format;
         format.yHeight = (style.size * 15.0).round() as i32;
         format.crTextColor = COLORREF((color.r * 255.0) as u32 | (((color.g * 255.0) as u32) << 8) | (((color.b * 255.0) as u32) << 16));
+        // GDI has no weight between these two.
+        format.dwMask |= CFM_BOLD;
+        format.dwEffects.0 &= !CFE_BOLD.0;
+        if style.weight >= 600 {
+            format.dwEffects |= CFE_BOLD;
+        }
         format.szFaceName.fill(0);
         // RichEdit names the GDI face; the kit's variable-axis alias has no named GDI face.
         let family = if style.family.as_ref() == crate::VARIABLE { "Segoe UI" } else { &style.family };
         for (slot, ch) in format.szFaceName[..31].iter_mut().zip(family.encode_utf16()) { *slot = ch; }
         *self.inner.styled.borrow_mut() = Some((style.clone(), color));
-        // TxSendMessage consumes the format synchronously; RichEdit copies its contents.
-        let format_ptr = LPARAM((&format as *const CHARFORMATW) as isize);
-        self.send(EM_SETCHARFORMAT, WPARAM(0), format_ptr);
-        self.send(EM_SETCHARFORMAT, WPARAM(SCF_ALL as usize), format_ptr);
+        let light = crate::theme::luminance(color) > 0.4;
+        if self.inner.state.light.replace(light) != light {
+            self.send(WM_SYSCOLORCHANGE, WPARAM(0), LPARAM(0));
+        }
+        self.unrecorded(|| {
+            // TxSendMessage consumes the format synchronously; RichEdit copies its contents.
+            let format_ptr = LPARAM((&format as *const CHARFORMATW) as isize);
+            self.send(EM_SETCHARFORMAT, WPARAM(0), format_ptr);
+            self.send(EM_SETCHARFORMAT, WPARAM(SCF_ALL as usize), format_ptr);
+        });
         self.inner.state.invalidate();
+    }
+    /// Does something undo leaves as it is: how a text looks is nothing its writer did.
+    fn unrecorded(&self, what: impl FnOnce()) {
+        let kept = self.document().filter(|document| {
+            // SAFETY: the document belongs to this thread; resumed below.
+            unsafe { document.Undo(tomSuspend.0) }.is_ok()
+        });
+        what();
+        if let Some(document) = kept {
+            // SAFETY: as above.
+            let _ = unsafe { document.Undo(tomResume.0) };
+        }
     }
     /// Sets rect.
     pub fn set_rect(&self, rect: Rect) {
@@ -254,14 +324,53 @@ impl TextField {
         }
         Ok(())
     }
-    /// Text content.
+    /// Text content. Every line's end is one `\n`, so places in it are RichEdit's own.
     pub fn text(&self) -> Result<String> {
         let mut value = BSTR::new();
         // SAFETY: BSTR out parameter is owned by `value` after the call.
         unsafe {
             self.inner.services.TxGetText(&mut value)?;
         }
-        Ok(value.to_string())
+        let mut text = value.to_string().replace("\r\n", "\n").replace(['\r', '\u{b}'], "\n");
+        // Rich text always ends its last paragraph, which nobody wrote.
+        if self.inner.state.rich.get() && text.ends_with('\n') {
+            text.pop();
+        }
+        Ok(text)
+    }
+    /// Lets stretches of the text look different, through [`Self::document`]. Call it before the
+    /// text is set. Keys that format (Ctrl+B) then do so too: give the field a filter.
+    pub fn make_rich(&self) {
+        self.inner.state.rich.set(true);
+        // SAFETY: services are alive on the creating UI thread.
+        let _ = unsafe { self.inner.services.OnTxPropertyBitsChange(TXTBIT_RICHTEXT, TXTBIT_RICHTEXT) };
+    }
+    /// RichEdit's own object model of the text, for its looks and places.
+    pub fn document(&self) -> Option<windows::Win32::UI::Controls::RichEdit::ITextDocument> {
+        self.inner.services.cast().ok()
+    }
+    /// Keys and presses go through `filter` first; what it takes (`true`) never reaches the field.
+    pub fn set_filter(&self, filter: impl Fn(&TextField, FieldInput) -> bool + 'static) {
+        *self.inner.state.filter.borrow_mut() = Some(Rc::new(filter));
+    }
+    pub(crate) fn filtered(&self, input: FieldInput) -> bool {
+        let filter = self.inner.state.filter.borrow().clone();
+        let taken = filter.is_some_and(|filter| filter(self, input));
+        if matches!(input, FieldInput::Key(..)) {
+            self.inner.state.eaten.set(taken);
+        }
+        taken
+    }
+    /// Whether the character that follows a key belongs to a key the filter took.
+    pub(crate) fn eaten(&self, unit: usize) -> bool {
+        self.inner.state.eaten.take() && unit < 32
+    }
+    /// Sends RichEdit one of its messages.
+    ///
+    /// # Safety
+    /// Pointers in `wparam` and `lparam` must be what the message asks for, and live through it.
+    pub unsafe fn message(&self, msg: u32, wparam: usize, lparam: isize) -> isize {
+        self.send(msg, WPARAM(wparam), LPARAM(lparam)).0
     }
     /// Select all text when opening an address field or renaming an item.
     pub fn select_all(&self) {
@@ -341,7 +450,15 @@ impl TextField {
     }
     /// Does it take several lines (notes) rather than one (search, titles)?
     pub fn multiline(&self) -> bool {
-        self.inner.state.multiline
+        self.inner.state.multiline && !self.wraps()
+    }
+    /// Makes a field created for several lines hold one, which goes on below where it is too
+    /// long: Enter submits it.
+    pub fn wrap_line(&self) {
+        self.inner.state.wraps.set(true);
+    }
+    pub(crate) fn wraps(&self) -> bool {
+        self.inner.state.wraps.get()
     }
     pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
         let r = self.inner.state.rect.get();
@@ -578,8 +695,19 @@ impl ITextHost_Impl for Host_Impl {
         Ok(())
     }
     fn TxGetSysColor(&self, index: SYS_COLOR_INDEX) -> COLORREF {
+        // A selection is the highlight mixed into the window's colour, which is Windows' and not
+        // what this field stands on: chosen light letters were on light blue.
+        if index == COLOR_WINDOW {
+            return COLORREF(if self.state.light.get() { DARK } else { 0xffffff });
+        }
         // SAFETY: a read-only query of a system colour index supplied by RichEdit.
-        COLORREF(unsafe { GetSysColor(index) })
+        let color = unsafe { GetSysColor(index) };
+        // Light letters need the highlight a little darker than Windows has it.
+        if index == COLOR_HIGHLIGHT && self.state.light.get() {
+            let part = |shift: u32| ((color >> shift & 255) * 7 + (DARK >> shift & 255) * 3) / 10 << shift;
+            return COLORREF(part(0) | part(8) | part(16));
+        }
+        COLORREF(color)
     }
     fn TxGetBackStyle(&self, out: *mut TXTBACKSTYLE) -> windows::core::Result<()> {
         // SAFETY: RichEdit supplies valid output pointers for the duration of this callback.
@@ -599,7 +727,7 @@ impl ITextHost_Impl for Host_Impl {
         // SAFETY: RichEdit supplies valid output pointers for the duration of this callback.
         unsafe {
             *out = if self.state.multiline {
-                WS_VSCROLL.0
+                WS_VSCROLL.0 | ES_AUTOVSCROLL as u32
             } else {
                 0
             };
@@ -644,6 +772,7 @@ impl ITextHost_Impl for Host_Impl {
                     | TXTBIT_ALLOWBEEP
                     | if self.state.password.get() { TXTBIT_USEPASSWORD } else { 0 }
                     | if self.state.read_only.get() { TXTBIT_READONLY } else { 0 }
+                    | if self.state.rich.get() { TXTBIT_RICHTEXT } else { 0 }
                     | if self.state.multiline {
                         TXTBIT_MULTILINE
                     } else {
@@ -784,6 +913,85 @@ mod tests {
         let revision = field.revision();
         field.set_style(&style, Rgba::rgb8([255;3],1.0));
         assert_eq!(field.revision(), revision, "no recurring restyle invalidations");
+    }
+
+    #[test]
+    fn a_rich_field_dresses_a_stretch_and_its_filter_comes_first() {
+        let surface = Surface::new(Kind::Popup { activate: false }, "Rich field test", Role::TextInput).unwrap();
+        let field = TextField::new(surface.hwnd(), Rect::new(0.0, 0.0, 300.0, 80.0), true, 14.0, Rgba::HIT).unwrap();
+        field.make_rich();
+        field.set_text("plain bold").unwrap();
+        let document = field.document().unwrap();
+        // SAFETY: the document belongs to this thread's field.
+        unsafe {
+            document.Range(6, 10).unwrap().GetFont().unwrap().SetBold(tomTrue.0).unwrap();
+            assert_eq!(document.Range(6, 7).unwrap().GetFont().unwrap().GetBold().unwrap(), tomTrue.0);
+            assert_eq!(document.Range(0, 1).unwrap().GetFont().unwrap().GetBold().unwrap(), tomFalse.0);
+        }
+        field.set_filter(|_, input| matches!(input, FieldInput::Key(0x42, mods) if mods.ctrl));
+        let ctrl = crate::el::Modifiers { ctrl: true, ..Default::default() };
+        assert!(field.filtered(FieldInput::Key(0x42, ctrl)));
+        assert!(field.eaten(2), "Ctrl+B's own character");
+        assert!(!field.filtered(FieldInput::Key(0x42, Default::default())));
+        assert!(!field.eaten(2));
+        field.prepare().unwrap();
+        field.set_text(&"line\r".repeat(40)).unwrap();
+        let (at, page, whole) = field.scrolled();
+        field.set_text("one\ntwo").unwrap();
+        assert_eq!(field.text().unwrap(), "one\ntwo");
+        assert!(at == 0.0 && page > 0.0 && whole > page, "{at} {page} {whole}");
+    }
+
+    #[test]
+    fn a_long_text_follows_its_caret_and_an_emptied_one_is_empty() {
+        let surface = Surface::new(Kind::Popup { activate: false }, "Caret test", Role::TextInput).unwrap();
+        for (multiline, rich) in [(true, true), (true, false), (false, false)] {
+            let rect = Rect::new(0.0, 0.0, 120.0, if multiline { 80.0 } else { 20.0 });
+            let field = TextField::new(surface.hwnd(), rect, multiline, 14.0, Rgba::HIT).unwrap();
+            if rich {
+                field.make_rich();
+            }
+            field.prepare().unwrap();
+            field.send(WM_SETFOCUS, WPARAM(0), LPARAM(0));
+            for c in "line after line of it ".repeat(6).chars() {
+                let key = if multiline && c == ' ' { 13 } else { c as usize };
+                if key == 13 {
+                    field.send(WM_KEYDOWN, WPARAM(key), LPARAM(1));
+                }
+                field.send(WM_CHAR, WPARAM(key), LPARAM(1));
+            }
+            let caret = field.caret().unwrap();
+            assert!(rect.contains(caret.center()), "multiline {multiline}, rich {rich}: {caret:?}");
+            field.select_all();
+            field.send(WM_KEYDOWN, WPARAM(0x2e), LPARAM(1));
+            assert_eq!(field.text().unwrap(), "", "multiline {multiline}, rich {rich}");
+        }
+    }
+
+    #[test]
+    fn chosen_text_can_be_read_in_light_and_dark_letters() {
+        let mut ui = Ui::new().unwrap();
+        let surface = Surface::new(Kind::Popup { activate: false }, "Selection test", Role::TextInput).unwrap();
+        for ink in [Rgba::rgb8([245; 3], 1.0), Rgba::rgb8([20; 3], 1.0)] {
+            let rect = Rect::new(0.0, 0.0, 200.0, 30.0);
+            let field = TextField::new(surface.hwnd(), rect, false, 14.0, ink).unwrap();
+            field.set_text("          some").unwrap();
+            field.set_style(&crate::TextStyle::new("Segoe UI", 18.0), ink);
+            field.prepare().unwrap();
+            field.select_all();
+            let list = DisplayList {
+                ops: vec![Op::TextField { rect, field: field.clone(), revision: field.revision() }],
+                ..Default::default()
+            };
+            let image = render(&mut ui, &list, 200, 30).unwrap();
+            // Under the spaces: only the selection. Bytes are premultiplied BGRA.
+            let at = (12 * 200 + 10) * 4;
+            let [b, g, r, a] = image.pixels[at..at + 4] else { unreachable!() };
+            assert!(a > 200, "the selection is drawn: {a}");
+            let behind = Rgba::rgb8([r, g, b], 1.0);
+            let contrast = crate::theme::contrast(ink, behind);
+            assert!(contrast >= 4.5, "{contrast} between {ink:?} and {behind:?}");
+        }
     }
 
     #[test]

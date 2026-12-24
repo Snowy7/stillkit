@@ -100,7 +100,6 @@ impl<S> Runtime<S> {
         self.stale_paint = true;
         f.touch(self.clock);
         let Ok(text) = field.text() else { return };
-        let text = text.replace('\r', "\n");
         let sel = field.selection();
         let changed = text != f.ed.text;
         if changed {
