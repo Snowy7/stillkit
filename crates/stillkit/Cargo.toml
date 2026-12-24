@@ -70,6 +70,8 @@ features = [
   "Win32_System_DataExchange",
   "Win32_System_Memory",
   "Win32_System_LibraryLoader",
+  # When the display refreshes next (`Ticker`).
+  "Win32_System_Performance",
   "Win32_System_ProcessStatus",
   # The spike's clock (GetSystemTimePreciseAsFileTime).
   "Win32_System_SystemInformation",
