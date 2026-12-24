@@ -867,7 +867,8 @@ compositor all go when the last one closes (the thread's `DispatcherQueue` stays
 Glaze, which installs its overlay client in the shell and Files before any surface, is
 unchanged (`tests/backdrop_system.rs`). Without one, Windows uses the system backdrop; other
 platforms have none. `glass::available()` is true while it is: Windows 11, Settings'
-"Transparency effects" on (read per call, one registry value), and this thread able to make
+"Transparency effects" on (read per call, one registry value), a graphics card (without one Windows
+accepts every step and draws black), and this thread able to make
 frost at all. The first request on each thread probes support. It
 makes the dispatcher queue, a compositor and a hidden frost window with its target and blur, then
 drops them. While it is available, menus and `Frame::surface` take glass; otherwise views draw

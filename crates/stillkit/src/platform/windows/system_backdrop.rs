@@ -15,8 +15,8 @@
 //! Nothing is made until the first surface opens glass, and the windows, visuals and compositor
 //! all go when the last one closes. What it can't do: lenses and rims (a lensed material gets the
 //! frost alone), liquid merging, and reducing a positive blur below the native frost.
-//! The adjustable filter runs over the full-strength host backdrop. It needs Windows 11, Settings' "Transparency effects", and a session
-//! where a compositor and a desktop window target can actually be made;
+//! The adjustable filter runs over the full-strength host backdrop. It needs Windows 11, Settings' "Transparency effects",
+//! a graphics card, and a session where a compositor and a desktop window target can actually be made;
 //! without any of them, [`available`](Backdrop::available) is false, nothing opens, and views draw
 //! their fill.
 //!
@@ -206,6 +206,9 @@ impl SystemBackdrop {
             _ => {}
         }
         let probe = || -> Result<()> {
+            if !graphics_card() {
+                bail!("no graphics card: Windows would draw black in place of the blur");
+            }
             self.ensure_queue()?;
             let compositor = self.compositor()?;
             drop(Frost::new(self, &compositor, false)?);
@@ -214,7 +217,10 @@ impl SystemBackdrop {
         let usable = match probe() {
             Ok(()) => true,
             Err(e) => {
-                log::info!("system backdrop unavailable: {e:#}");
+                // Asked again every few seconds, said once.
+                if self.usable.get().is_none() {
+                    log::info!("system backdrop unavailable: {e:#}");
+                }
                 false
             }
         };
@@ -539,6 +545,48 @@ fn supported() -> bool {
         let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
         String::from_utf16_lossy(&text[..end]).parse().unwrap_or(0)
     }) >= 22000
+}
+
+/// Whether any adapter renders in hardware. Without one (a virtual machine, a missing driver)
+/// Windows composes on the processor, takes every step of making frost, and draws it black.
+fn graphics_card() -> bool {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{LUID, NTSTATUS};
+    // From d3dkmthk.h. Declared here because they ask the kernel alone: no driver loads.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Adapter { handle: u32, id: LUID, sources: u32, precise: BOOL }
+    #[repr(C)]
+    struct List { count: u32, adapters: *mut Adapter }
+    #[repr(C)]
+    struct Ask { adapter: u32, kind: i32, data: *mut c_void, size: u32 }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn D3DKMTEnumAdapters2(list: *mut List) -> NTSTATUS;
+        fn D3DKMTQueryAdapterInfo(ask: *mut Ask) -> NTSTATUS;
+        fn D3DKMTCloseAdapter(handle: *const u32) -> NTSTATUS;
+    }
+    const ADAPTER_TYPE: i32 = 15;
+    const RENDERS: u32 = 1 << 0;
+    const SOFTWARE: u32 = 1 << 2;
+
+    let mut found = [Adapter::default(); 16];
+    let mut list = List { count: found.len() as u32, adapters: found.as_mut_ptr() };
+    // SAFETY: room for as many adapters as it says.
+    if unsafe { D3DKMTEnumAdapters2(&mut list) }.is_err() {
+        return true; // Not known, so as before.
+    }
+    let mut any = false;
+    for adapter in &found[..(list.count as usize).min(found.len())] {
+        let mut kind = 0u32;
+        let mut ask = Ask { adapter: adapter.handle, kind: ADAPTER_TYPE, data: (&raw mut kind).cast(), size: 4 };
+        // SAFETY: a handle opened by the call above and closed here; the answer is one word.
+        unsafe {
+            any |= D3DKMTQueryAdapterInfo(&mut ask).is_ok() && kind & RENDERS != 0 && kind & SOFTWARE == 0;
+            let _ = D3DKMTCloseAdapter(&adapter.handle);
+        }
+    }
+    any
 }
 
 /// Settings › Personalization › Colors › Transparency effects. Read on every call: views ask
