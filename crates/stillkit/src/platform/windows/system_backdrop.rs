@@ -35,7 +35,7 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionColorBrush, Compositor, ContainerVisual, SpriteVisual};
-use windows::Win32::Foundation::{CO_E_NOTINITIALIZED, COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -82,6 +82,20 @@ fn create_queue(options: DispatcherQueueOptions) -> Result<DispatcherQueueContro
     unsafe { create(options, &mut raw) }.ok()?;
     // SAFETY: on success `raw` is a DispatcherQueueController we now own.
     Ok(unsafe { DispatcherQueueController::from_raw(raw) })
+}
+
+/// Keeps COM in this process from here on, also for a thread that never joined it. The compositor
+/// has threads of its own in DLLs that COM loaded, and COM would unload those as soon as the last
+/// thread leaves it: a crash while a program ends.
+fn keep_com() -> Result<()> {
+    static KEPT: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !*kept {
+        // SAFETY: no preconditions; the cookie is let go of on purpose.
+        unsafe { CoIncrementMTAUsage() }.context("joining the MTA")?;
+        *kept = true;
+    }
+    Ok(())
 }
 
 /// The provider of one UI thread ([`crate::glass`] uses it when no backdrop is installed).
@@ -286,19 +300,11 @@ impl SystemBackdrop {
     /// `a_thread_after_a_finished_frost_thread_gets_its_own`).
     fn compositor(&self) -> Result<Compositor> {
         self.check(Step::Compositor)?;
+        keep_com()?;
         let name = HSTRING::from(Compositor::NAME);
         // SAFETY: plain activation calls with a valid class name.
         unsafe {
-            let factory: IActivationFactory = match RoGetActivationFactory(&name) {
-                // No apartment on this thread (the queue is made with `DQTAT_COM_NONE`): join the
-                // process's implicit MTA, as windows-rs does, and keep it for the process.
-                Err(e) if e.code() == CO_E_NOTINITIALIZED => {
-                    CoIncrementMTAUsage().context("joining the MTA")?;
-                    RoGetActivationFactory(&name)
-                }
-                other => other,
-            }
-            .context("compositor factory")?;
+            let factory: IActivationFactory = RoGetActivationFactory(&name).context("compositor factory")?;
             factory.ActivateInstance()?.cast().context("Compositor")
         }
     }
