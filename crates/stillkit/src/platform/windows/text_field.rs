@@ -437,6 +437,14 @@ impl TextField {
             self.send(EM_EXLIMITTEXT, WPARAM(0), LPARAM(max as isize));
         }
     }
+    /// Shows a `*` for every letter, for a password in a field an app made itself.
+    pub fn set_password(&self, hidden: bool) {
+        self.inner.state.password.set(hidden);
+        let on = if hidden { TXTBIT_USEPASSWORD } else { 0 };
+        // SAFETY: services are alive on the creating UI thread.
+        let _ = unsafe { self.inner.services.OnTxPropertyBitsChange(TXTBIT_USEPASSWORD, on) };
+        self.inner.state.invalidate();
+    }
     pub(crate) fn is_el(&self) -> bool {
         self.inner.state.el.get()
     }

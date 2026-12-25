@@ -540,6 +540,11 @@ impl Surface {
         self.hwnd
     }
 
+    /// The field attached with [`set_text_field`](Self::set_text_field).
+    pub fn text_field(&self) -> Option<crate::TextField> {
+        self.shared.field.borrow().clone()
+    }
+
     /// Attach a windowless field to receive raw keyboard, pointer and IME messages.
     /// Drop/blur it before hiding or destroying its surface.
     pub fn set_text_field(&self, field: Option<crate::TextField>) {
