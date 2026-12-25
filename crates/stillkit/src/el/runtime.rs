@@ -52,7 +52,7 @@ use super::layout::{Cx, Laid, Layout};
 use super::overlay::{Dismiss, Kind};
 use layer::{Entry, Layer, MENU, Relation, Tip};
 pub use layer::Popup;
-use super::scroll::{LINE, NOTCH, ScrollView};
+use super::scroll::{LINE, ScrollView};
 use super::token;
 use crate::a11y::Detail;
 use crate::interact::{Response, State};
@@ -1773,7 +1773,6 @@ impl<S> Runtime<S> {
     /// it. A notch glides; a touchpad's small deltas move at once.
     fn wheel(&mut self, at: Point, delta: i16) {
         let notch = delta % 120 == 0;
-        let by = -f32::from(delta) / 120.0 * NOTCH * self.scale;
         let spring = self.scroll_spring().filter(|_| notch);
         let t = self.anim.t;
         let under: Vec<u64> = self
@@ -1787,7 +1786,7 @@ impl<S> Runtime<S> {
             .collect();
         for id in under.into_iter().rev() {
             if let Some(view) = self.scrolls.get_mut(&id)
-                && view.by(by, spring, t)
+                && view.by(crate::scroll::wheel_step(delta, self.scale, view.viewport), spring, t)
             {
                 self.scrolling = true;
                 self.stale_paint = true;

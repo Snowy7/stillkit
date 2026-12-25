@@ -94,6 +94,16 @@ fn pump(millis: u32) {
     crate::waker::rearm();
 }
 
+/// The lines one wheel notch scrolls (Settings > Mouse), or `None` for a page.
+pub fn wheel_lines() -> Option<f32> {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLLINES, SystemParametersInfoW};
+    let mut lines = 3u32;
+    // SAFETY: the query writes one u32 into our local.
+    let _ = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some((&raw mut lines).cast()), Default::default()) };
+    // `WHEEL_PAGESCROLL`.
+    (lines != u32::MAX).then_some(lines as f32)
+}
+
 /// Whether the user asked for less motion (Settings > Accessibility > Visual effects >
 /// Animation effects off, `SPI_GETCLIENTAREAANIMATION`).
 pub fn reduced_motion() -> bool {

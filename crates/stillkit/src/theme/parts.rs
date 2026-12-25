@@ -425,7 +425,9 @@ impl MotionTokens {
             interactive: Spring::INTERACTIVE,
             open: Spring::apple(0.3, 0.12),
             layout: Spring::SNAPPY,
-            scroll: Spring::apple(0.22, 0.0),
+            // Off at once and slowing down: a spring that gathers speed first starts anew with
+            // every notch, and a quickly turned wheel runs away from it.
+            scroll: Spring::new(1.0, 3200.0, 180.0),
             scrollbar_idle: 0.9,
             scrollbar_fade: 0.35,
         }

@@ -93,18 +93,18 @@ fn the_wheel_scrolls_without_running_the_view_and_damages_only_the_viewport() {
     assert!(frames > 2, "it glided over several frames");
     assert_eq!(rt.view_runs(), views, "scrolling never runs the view");
     let s = rt.scale();
-    assert_eq!(rt.scroll_offset("list"), Some((48.0 * s).round()));
-    assert_eq!(rt.presented("list").unwrap().scroll, Some(48.0));
+    assert_eq!(rt.scroll_offset("list"), Some((100.0 * s).round()));
+    assert_eq!(rt.presented("list").unwrap().scroll, Some(100.0));
     // Rows moved up by the offset; the header did not.
-    assert_eq!(rt.presented("row-0").unwrap().rect, rt.find("row-0").unwrap().offset(0.0, -48.0));
+    assert_eq!(rt.presented("row-0").unwrap().rect, rt.find("row-0").unwrap().offset(0.0, -100.0));
     assert_eq!(rt.presented("header").unwrap().rect, rt.find("header").unwrap());
     // A touchpad's small delta lands at once.
     rt.wheel_at(at.x, at.y, -30);
     rt.frame(FRAME);
-    assert_eq!(rt.presented("list").unwrap().scroll, Some(60.0));
+    assert_eq!(rt.presented("list").unwrap().scroll, Some(125.0));
     // Wheeling outside the list scrolls nothing.
     rt.wheel_at(10.0, 10.0, -120);
-    assert_eq!(rt.scroll_offset("list"), Some(60.0));
+    assert_eq!(rt.scroll_offset("list"), Some(125.0));
 }
 
 #[test]

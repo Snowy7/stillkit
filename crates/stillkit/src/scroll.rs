@@ -4,8 +4,10 @@
 //!   clipped and its hits dropped. Headers and footers live outside the viewport and never
 //!   move.
 //! - **Precision touchpads** send small wheel deltas: they move the content by exactly that
-//!   much, at once. A **wheel notch** (a multiple of 120) glides [`NOTCH`] design px along the
-//!   theme's scroll spring.
+//!   much, at once. A **wheel notch** (a multiple of 120) glides along the theme's scroll
+//!   spring, which sets off at once: notches in quick succession never wait for each other.
+//! - **How far** a notch goes is [`wheel_step`]: the system's lines per notch, and never past
+//!   what was in sight.
 //! - **The overlay scrollbar** sits inside the viewport's right edge, shows while scrolling and
 //!   fades after the theme's idle time. While nothing moves, [`Scroll::tick`] asks for nothing
 //!   (Rule 2).
@@ -20,8 +22,24 @@ use std::time::{Duration, Instant};
 use crate::motion::Spring;
 use crate::theme::MotionTokens;
 
-/// Design px one wheel notch scrolls (three lines of 16 px, Windows' default).
-pub const NOTCH: f32 = 48.0;
+/// Design px one wheel notch scrolls at the usual three lines, as far as browsers go.
+pub const NOTCH: f32 = 100.0;
+/// The most of a viewport one notch scrolls, so that some of it stays to read on from.
+const PAGE: f32 = 0.85;
+
+/// How far the wheel's `delta` (positive is up, 120 a notch) moves content down in a viewport
+/// `viewport` device px long, at `s` device px per design px: by the lines per notch chosen in
+/// the system's mouse settings, or by a page.
+pub fn wheel_step(delta: i16, s: f32, viewport: f32) -> f32 {
+    step(delta, crate::platform::current::host::wheel_lines(), s, viewport)
+}
+
+/// `lines` is `None` for a page per notch.
+fn step(delta: i16, lines: Option<f32>, s: f32, viewport: f32) -> f32 {
+    let page = viewport * PAGE;
+    let notch = lines.map_or(page, |lines| (lines * NOTCH / 3.0 * s).min(page));
+    -f32::from(delta) / 120.0 * notch
+}
 
 /// The frame interval while gliding or fading.
 const FRAME: Duration = Duration::from_millis(8);
@@ -94,7 +112,7 @@ impl Scroll {
     /// px. Whether the offset changed.
     pub fn wheel(&mut self, delta: i16, s: f32, now: Instant) -> bool {
         let notch = delta % 120 == 0;
-        let by = -f32::from(delta) / 120.0 * NOTCH * s;
+        let by = wheel_step(delta, s, self.extent.get().1);
         self.scroll_by(by, notch, now)
     }
 
@@ -115,7 +133,7 @@ impl Scroll {
     /// Scrolls by a viewport less a little overlap (Page Up / Page Down).
     pub fn page(&mut self, down: bool, now: Instant) -> bool {
         let (_, viewport) = self.extent.get();
-        let by = (viewport * 0.85).max(1.0);
+        let by = (viewport * PAGE).max(1.0);
         self.scroll_by(if down { by } else { -by }, true, now)
     }
 
@@ -201,16 +219,38 @@ mod tests {
         let mut scroll = Scroll::default();
         scroll.set_extent(1000.0, 300.0);
         assert!(scroll.wheel(-30, 1.0, now), "a touchpad delta");
-        assert_eq!(scroll.offset(now), 12.0, "30/120 of a notch, at once");
+        assert_eq!(scroll.offset(now), 25.0, "30/120 of a notch, at once");
         assert!(scroll.wheel(-120, 1.0, now));
-        assert_eq!(scroll.offset(now), 12.0, "a notch starts where it was");
+        assert_eq!(scroll.offset(now), 25.0, "a notch starts where it was");
         let later = now + Duration::from_millis(600);
-        assert_eq!(scroll.offset(later), 60.0, "and glides a notch down");
+        assert_eq!(scroll.offset(later), 125.0, "and glides a notch down");
         for _ in 0..40 {
             scroll.wheel(-120, 1.0, later);
         }
         assert_eq!(scroll.offset(later + Duration::from_secs(2)), 700.0, "clamped");
         assert!(!scroll.wheel(-120, 1.0, later + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_notch_goes_as_far_as_the_system_says_and_never_past_what_was_in_sight() {
+        assert_eq!(step(-120, Some(3.0), 1.5, 900.0), 150.0);
+        assert_eq!(step(120, Some(6.0), 1.0, 900.0), -200.0);
+        assert_eq!(step(-120, Some(100.0), 1.0, 200.0), 170.0);
+        assert_eq!(step(-240, None, 1.0, 200.0), 340.0, "two pages");
+    }
+
+    #[test]
+    fn quick_notches_never_trail_far_behind_the_finger() {
+        let start = Instant::now();
+        let mut scroll = Scroll::default();
+        scroll.set_extent(100_000.0, 1000.0);
+        let mut now = start;
+        for _ in 0..30 {
+            scroll.wheel(-120, 1.0, now);
+            now += Duration::from_millis(30);
+        }
+        let behind = 30.0 * NOTCH - scroll.offset(now);
+        assert!(behind < 2.0 * NOTCH, "{behind} px behind");
     }
 
     #[test]

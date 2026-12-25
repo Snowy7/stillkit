@@ -22,6 +22,11 @@ pub fn wait() {
     super::surface::wait();
 }
 
+/// The lines one wheel notch scrolls: this system has no setting for it.
+pub fn wheel_lines() -> Option<f32> {
+    Some(3.0)
+}
+
 /// Whether the user asked for less motion: GNOME's `enable-animations` set to false (Settings >
 /// Accessibility > Reduce animation). Read once through `gsettings`; elsewhere, or when it
 /// can't be read, motion stays on.

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The wheel follows the lines per notch chosen in Windows' mouse settings. At the usual three a notch scrolls `scroll::NOTCH`, now 100 design px and as far as in browsers, and never past what was in sight; `scroll::wheel_step` says how far for a scroll view of your own. The glide sets off at once, so a quickly turned wheel no longer runs ahead of the content.
 - A window is dragged by every part of its caption that takes no press of its own. A page that accepts dropped files, a scrolling tab strip or a label used to hold on to it. `Hit::grabs` says which items keep their presses, and `El::drags_window` marks a band that floats over a picture or a video.
 - `Surface::take_focus` no longer waits for a foreground window that has stopped answering; the thread it was called on used to hang with it.
 - The layout engine is compiled once and not again for every state type: 3 MB less in a program with twelve kinds of windows.

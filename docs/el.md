@@ -410,8 +410,8 @@ out**, and damage stays inside the viewport. Hits are cut to it and dropped outs
 focused one stays, so Enter still finds it).
 
 - The wheel scrolls the innermost view under the pointer that can move: a notch glides
-  `scroll::NOTCH` design px along the theme's `motion.scroll`, a touchpad's small deltas move
-  at once; keys glide too (see above). Reduced motion lands at once.
+  as many lines as the system's mouse settings say (`scroll::wheel_step`; `scroll::NOTCH` design
+  px at the usual three) along the theme's `motion.scroll`, a touchpad's small deltas move at once; keys glide too (see above). Reduced motion lands at once.
 - Keyboard focus arriving on a hidden child scrolls every view around it just enough to show
   it (with the content's padding when it is near an end); so do `tx.scroll_into_view(key)`
   and `Runtime::scroll_into_view(key)` once the view has run.

@@ -20,6 +20,11 @@ pub fn wake_at(_: Option<std::time::Instant>) {
 pub fn wait() {
     unimplemented!("native event wait")
 }
+/// The lines one wheel notch scrolls: this system has no setting for it.
+pub fn wheel_lines() -> Option<f32> {
+    Some(3.0)
+}
+
 /// No system setting to read: full motion.
 pub fn reduced_motion() -> bool {
     false

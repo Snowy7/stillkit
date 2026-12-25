@@ -10,8 +10,6 @@ use super::animate::Prop;
 use super::element::Axis;
 use crate::{Point, Rect, Spring, Theme};
 
-/// Design px one wheel notch scrolls (the old kit's [`crate::scroll::NOTCH`]).
-pub(crate) const NOTCH: f32 = crate::scroll::NOTCH;
 /// Design px an arrow key scrolls.
 pub(crate) const LINE: f32 = 40.0;
 

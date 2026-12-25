@@ -49,6 +49,11 @@ pub fn wait_for(timeout: std::time::Duration) {
     super::pump::wait(Some(timeout));
 }
 
+/// The lines one wheel notch scrolls: this system has no setting for it.
+pub fn wheel_lines() -> Option<f32> {
+    Some(3.0)
+}
+
 /// Whether the user asked for less motion (System Settings > Accessibility > Display > Reduce
 /// motion), read live.
 pub fn reduced_motion() -> bool {

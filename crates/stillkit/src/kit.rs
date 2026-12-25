@@ -1289,7 +1289,7 @@ mod tests {
         let ids: Vec<_> = list.hits.iter().map(|h| h.id).collect();
         assert_eq!(ids, [1, 10, 11, 12, 13], "rows past the viewport have no hits");
         assert_eq!(list.hits[4].rect.bottom, 140.0, "the last row is cut to the viewport");
-        assert!(scroll.wheel(-90, 1.0, now), "36 px");
+        assert!(scroll.scroll_by(36.0, false, now));
         let list = draw(&mut ui, &scroll);
         assert_eq!(list.hits[0].rect, Rect::new(0.0, 0.0, 200.0, 40.0), "the header stays");
         assert_eq!(list.hits[1].id, 11, "row 10 scrolled out under the header");
