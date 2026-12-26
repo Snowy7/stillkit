@@ -287,6 +287,7 @@ impl<'a, S: 'static> VirtualTable<'a, S> {
                 .w(6.)
                 .h(28.)
                 .cursor(stillkit::Cursor::ResizeHorizontal)
+                .hovered(|e| e.fill(token::FILL))
                 .key(format!("{key}/resize/{i}"))
                 .on_pointer(move |s, ev, _| {
                     if ev.phase == PointerPhase::Move {

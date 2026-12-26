@@ -1934,6 +1934,17 @@ impl<S> El<S> {
         self.grabs() || self.on_wheel.is_some() || self.scrolls().is_some()
     }
 
+    /// Whether it only follows the pointer or the wheel, like a canvas or a stage: it is no button,
+    /// so nothing washes over it.
+    pub(crate) fn follows(&self) -> bool {
+        (self.on_pointer.is_some() || self.on_wheel.is_some())
+            && self.on_press.is_none()
+            && self.on_drag.is_none()
+            && self.on_step.is_none()
+            && !self.sem.focusable
+            && self.sem.role.is_none()
+    }
+
     /// Whether a press on it is its own ([`crate::Hit::grabs`]).
     pub(crate) fn grabs(&self) -> bool {
         (self.selectable && matches!(self.what, What::Text { .. }))

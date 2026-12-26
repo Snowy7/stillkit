@@ -2745,8 +2745,8 @@ fn paint_el<S>(
             }
         }
     }
-    // A scroll view takes focus for its keys, but is no button: no wash; nor is a field.
-    if controls && scroll.is_none() && el.field().is_none() && !el.selectable {
+    // A scroll view takes focus for its keys, but is no button: no wash; nor is a field or a stage.
+    if controls && scroll.is_none() && el.field().is_none() && !el.selectable && !el.follows() {
         let c = &theme.color;
         let wash = if enabled { w.feedback.wash(me.hit, w.t, c.hover, c.pressed) } else { Rgba::TRANSPARENT };
         f.fill(rect, radius, wash);

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use stillkit::el::{El, Modifiers, PointerPhase, Runtime, col, el};
-use stillkit::{Scheme, Style, Theme};
+use stillkit::{Op, Scheme, Style, Theme};
 
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -85,6 +85,17 @@ fn hovering_runs_no_view_unless_the_handler_changed_something() {
     assert_eq!(rt.view_runs(), runs, "hover returned false");
     let deltas: Vec<f32> = rt.state().log.iter().map(|l| l.1).collect();
     assert_eq!(deltas, [0.0, 5.0, 5.0], "hover deltas from the last hover, design px");
+}
+
+#[test]
+fn what_only_follows_the_pointer_gets_no_wash() {
+    let mut rt = rt();
+    let r = rt.find("scrub").unwrap();
+    let ops = rt.list().ops.len();
+    rt.pointer_move(r.center().x, r.center().y);
+    rt.frame(Duration::from_secs(1));
+    assert!(!rt.list().ops.iter().any(|op| matches!(op, Op::Fill { rect, .. } if *rect == r)));
+    assert_eq!(rt.list().ops.len(), ops, "nothing else is painted over it either");
 }
 
 #[test]

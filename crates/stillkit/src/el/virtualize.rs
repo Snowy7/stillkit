@@ -104,6 +104,13 @@ pub fn virtual_list<S: 'static>(
 /// App-owned keyed measurements. Clones share the cache; use one per list.
 #[derive(Debug, Clone)]
 pub struct VirtualRows(std::rc::Rc<RefCell<Measurements>>);
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Go {
+    /// It comes to the top.
+    Top,
+    /// Only as far as it takes to see it.
+    Near,
+}
 #[derive(Debug)]
 struct Measurements {
     keys: Vec<Key>,
@@ -114,7 +121,8 @@ struct Measurements {
     min_height: f32,
     anchor: Option<(Key, f32)>,
     offset: f32,
-    pending: Option<Key>,
+    /// The row to go to, and how.
+    pending: Option<(Key, Go)>,
     /// A reveal moved the anchor: the scroll view jumps there instead of following.
     jump: bool,
     focused: Option<Key>,
@@ -153,6 +161,21 @@ impl Measurements {
             }
         }
         lo.min(self.keys.len().saturating_sub(1))
+    }
+    /// The offset that shows a key, when that isn't where the view is.
+    fn go(&self, key: &Key, go: Go, offset: f32, viewport: f32) -> Option<f32> {
+        let &i = self.index.get(key)?;
+        let (top, height) = (self.prefix(i), self.height(i));
+        let bottom = top + height - viewport;
+        if go == Go::Top || (top < offset && offset - top < viewport) {
+            Some(top)
+        } else if (bottom..=top).contains(&offset) {
+            None
+        } else if bottom > offset && bottom - offset < viewport {
+            Some(bottom)
+        } else {
+            Some((top - (viewport - height) / 2.).max(0.))
+        }
     }
     fn anchored(&self) -> f32 {
         self.anchor
@@ -217,6 +240,19 @@ impl VirtualRows {
             }
         }
     }
+    /// [`set_keys`](Self::set_keys) for rows whose heights are known: every place is right before
+    /// its row is built.
+    pub fn set_rows(&self, rows: impl IntoIterator<Item = (impl Into<Key>, f32)>) {
+        let (keys, heights): (Vec<Key>, Vec<f32>) =
+            rows.into_iter().map(|(k, h)| (k.into(), h.max(1.))).unzip();
+        {
+            let mut m = self.0.borrow_mut();
+            // It says how many estimated rows may be in sight, and none are.
+            m.min_height = f32::INFINITY;
+            m.heights = keys.iter().cloned().zip(heights).collect();
+        }
+        self.set_keys(keys);
+    }
     /// The row at the top of the view.
     pub fn top(&self) -> usize {
         let m = self.0.borrow();
@@ -224,7 +260,12 @@ impl VirtualRows {
     }
     /// Reveals a key on the next app update, even when its element is not built.
     pub fn reveal(&self, key: impl Into<Key>) {
-        self.0.borrow_mut().pending = Some(key.into());
+        self.0.borrow_mut().pending = Some((key.into(), Go::Top));
+    }
+    /// Makes sure a key can be seen on the next app update: nothing moves when all of it is in
+    /// sight, and one that is far away comes to the middle.
+    pub fn show(&self, key: impl Into<Key>) {
+        self.0.borrow_mut().pending = Some((key.into(), Go::Near));
     }
     /// Clears measurements after a width or font change, retaining the anchor.
     pub fn invalidate(&self) {
@@ -283,10 +324,11 @@ pub fn variable_list<S: 'static>(
     let mut m = rows.0.borrow_mut();
     let viewport = if viewport > 0. { viewport } else { UNSEEN };
     let mut offset = m.anchored();
-    if let Some(i) = m.pending.take().and_then(|k| m.index.get(&k).copied()) {
-        offset = m.prefix(i);
-        m.anchor = Some((m.keys[i].clone(), 0.));
-        m.offset = offset;
+    if let Some(to) = m.pending.take().and_then(|(k, go)| m.go(&k, go, offset, viewport)) {
+        offset = to;
+        let i = m.at(to);
+        m.anchor = Some((m.keys[i].clone(), to - m.prefix(i)));
+        m.offset = to;
         m.jump = true;
     }
     m.reordered = false;
@@ -334,6 +376,35 @@ impl PartialEq for VirtualRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_heights_place_every_row_before_it_is_built() {
+        let rows = VirtualRows::new(20.);
+        rows.set_rows([("a", 40.), ("b", 100.), ("c", 60.)]);
+        let _: El<()> = variable_list("list", &rows, |_| el());
+        rows.prepare(150., None);
+        assert_eq!(rows.top(), 2);
+        // Another width: the row in sight stays where it is, whatever is above it.
+        rows.set_rows([("a", 40.), ("b", 300.), ("c", 60.)]);
+        assert_eq!(rows.offset(), 350.);
+        assert!(!rows.measure(&Key::from("c"), 60.), "nothing is left to find out");
+    }
+
+    #[test]
+    fn showing_a_row_moves_only_as_far_as_it_takes() {
+        let rows = VirtualRows::new(20.);
+        rows.set_rows((0..100).map(|i| (format!("{i}"), 50.)));
+        let go = |i: usize, go| {
+            let m = rows.0.borrow();
+            m.go(&format!("{i}").into(), go, 1000., 400.)
+        };
+        assert_eq!(go(22, Go::Near), None);
+        assert_eq!(go(22, Go::Top), Some(1100.));
+        assert_eq!(go(19, Go::Near), Some(950.), "the one above");
+        assert_eq!(go(28, Go::Near), Some(1050.), "the one below");
+        assert_eq!(go(60, Go::Near), Some(2825.), "far away: in the middle");
+        assert_eq!(go(0, Go::Near), Some(0.));
+    }
 
     #[test]
     fn rows_in_sight_and_staleness() {
