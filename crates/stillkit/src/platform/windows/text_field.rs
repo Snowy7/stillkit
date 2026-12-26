@@ -870,7 +870,11 @@ impl ITextHost2_Impl for Host_Impl {
     fn TxShowDropCaret(&self, _: BOOL, _: HDC, _: *mut RECT) -> windows::core::Result<()> {
         Ok(())
     }
+    /// Its window lost the keys.
     fn TxDestroyCaret(&self) -> windows::core::Result<()> {
+        if self.state.caret_shown.replace(false) {
+            self.state.invalidate();
+        }
         // SAFETY: synchronous host callback on the UI thread; the surface owns this HWND.
         unsafe { DestroyCaret() }
     }
@@ -971,6 +975,10 @@ mod tests {
             }
             let caret = field.caret().unwrap();
             assert!(rect.contains(caret.center()), "multiline {multiline}, rich {rich}: {caret:?}");
+            field.send(WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+            assert!(field.caret().is_none(), "the keys are elsewhere: multiline {multiline}, rich {rich}");
+            field.send(WM_SETFOCUS, WPARAM(0), LPARAM(0));
+            assert!(field.caret().is_some(), "and back: multiline {multiline}, rich {rich}");
             field.select_all();
             field.send(WM_KEYDOWN, WPARAM(0x2e), LPARAM(1));
             assert_eq!(field.text().unwrap(), "", "multiline {multiline}, rich {rich}");
