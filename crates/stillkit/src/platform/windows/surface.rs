@@ -1555,9 +1555,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // A single line has no use for Tab and the page keys, nor for Up and Down unless it goes
         // on below, nor an empty one for Left and Right: they stay the app's (moving the focus,
         // or through a list of results under a search field).
-        if focused && !field.multiline() && !field.is_el() {
+        if focused && !field.is_el() && field.tab_leaves() {
             let apps = match wparam.0 {
-                0x09 | 0x21 | 0x22 => true,
+                0x09 => true,
+                _ if field.multiline() => false,
+                0x21 | 0x22 => true,
                 0x26 | 0x28 => !field.wraps(),
                 0x25 | 0x27 => field.text().is_ok_and(|text| text.is_empty()),
                 _ => false,

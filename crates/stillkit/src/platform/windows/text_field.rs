@@ -68,6 +68,7 @@ struct State {
     multiline: bool,
     /// One line that goes on below where it is too long ([`TextField::wrap_line`]).
     wraps: Cell<bool>,
+    tab_leaves: Cell<bool>,
     format: CHARFORMATW,
     paragraph: PARAFORMAT,
     timers: RefCell<Vec<usize>>,
@@ -170,6 +171,7 @@ impl TextField {
             drawing: Cell::new(false),
             multiline,
             wraps: Cell::default(),
+            tab_leaves: Cell::default(),
             format,
             paragraph: PARAFORMAT {
                 cbSize: size_of::<PARAFORMAT>() as u32,
@@ -465,6 +467,14 @@ impl TextField {
     /// long: Enter submits it.
     pub fn wrap_line(&self) {
         self.inner.state.wraps.set(true);
+    }
+    /// Tab stays the app's in a field of several lines too, as it is in one of a single line:
+    /// for a form, where it goes on to the next field.
+    pub fn leave_on_tab(&self) {
+        self.inner.state.tab_leaves.set(true);
+    }
+    pub(crate) fn tab_leaves(&self) -> bool {
+        !self.multiline() || self.inner.state.tab_leaves.get()
     }
     pub(crate) fn wraps(&self) -> bool {
         self.inner.state.wraps.get()
