@@ -79,7 +79,7 @@ pub use render::{Image, TextMode, TextQuality, Ui, render};
 mod transform;
 pub use transform::Transform;
 pub use scene::{DisplayList, Hit, HitShape, HitId, Op};
-pub use scroll::Scroll;
+pub use scroll::{Rail, Scroll, Touch};
 pub use surface::AnimationFrames;
 pub use surface::{Button, Event, Kind, Pointer, Surface, SurfaceId, next_event, queue_event, take_dropped_files};
 pub use platform::NativeHandle;

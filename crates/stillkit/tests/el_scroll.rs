@@ -248,3 +248,26 @@ fn paging_keys_nothing_took_scroll_the_page() {
     assert_eq!(press(&mut rt, KeyCode::DOWN), 40.0);
     assert_eq!(press(&mut rt, KeyCode::END), 1200.0);
 }
+
+#[test]
+fn the_scrollbar_can_be_dragged_and_takes_the_press_before_the_rows_under_it() {
+    let mut rt = runtime();
+    let list = rt.find("list").unwrap();
+    let edge = list.right - 5.0;
+    rt.pointer_move(edge, list.top + 10.0);
+    rt.frame(FRAME);
+    // It stays under the pointer, and that costs no frames.
+    settle(&mut rt);
+    rt.pointer_down(edge, list.top + 10.0);
+    rt.pointer_move(20.0, list.bottom + 200.0);
+    rt.frame(FRAME);
+    let shown = rt.presented("list").unwrap().scroll.unwrap();
+    let last = rt.presented("row-59").unwrap().rect;
+    assert!(shown > 100.0 && last.bottom <= list.bottom + 1.0, "dragged to its end, also away from it");
+    rt.pointer_up(20.0, list.bottom + 200.0);
+    rt.pointer_move(20.0, list.top + 10.0);
+    rt.frame(FRAME);
+    assert_eq!(rt.presented("list").unwrap().scroll, Some(shown), "let go");
+    assert_eq!(rt.state().picked, None, "no row was pressed");
+    settle(&mut rt);
+}

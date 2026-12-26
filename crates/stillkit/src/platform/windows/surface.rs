@@ -552,8 +552,16 @@ impl Surface {
     /// Attach a windowless field to receive raw keyboard, pointer and IME messages.
     /// Drop/blur it before hiding or destroying its surface.
     pub fn set_text_field(&self, field: Option<crate::TextField>) {
-        if let Some(old) = self.shared.field.replace(field) {
+        // An app may say so after every event: the same field again stays as it is, with its
+        // focus. (Blurred, RichEdit takes the keys without saying that anything changed.)
+        if *self.shared.field.borrow() == field {
+            return;
+        }
+        if let Some(old) = self.shared.field.replace(field.clone()) {
             old.blur();
+        }
+        if let Some(new) = field {
+            new.request_redraw();
         }
     }
 
@@ -1560,9 +1568,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // A single line has no use for Tab and the page keys, nor for Up and Down unless it goes
         // on below, nor an empty one for Left and Right: they stay the app's (moving the focus,
-        // or through a list of results under a search field).
+        // or through a list of results under a search field). Neither for shortcuts that don't
+        // edit, such as Ctrl+K.
         if focused && !field.is_el() && field.tab_leaves() {
+            let mods = super::host::modifiers();
             let apps = match wparam.0 {
+                vk if mods.ctrl && !mods.alt && (0x30..=0x5A).contains(&vk) => !edits(vk),
                 0x09 => true,
                 _ if field.multiline() => false,
                 0x21 | 0x22 => true,
@@ -1574,7 +1585,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 push(id, Event::Key(wparam.0 as u16));
                 return LRESULT(0);
             }
-            if msg == WM_CHAR && wparam.0 == 9 {
+            // Tab, and the signs Ctrl and a letter make.
+            if msg == WM_CHAR && (wparam.0 == 9 || (1..=26).contains(&wparam.0) && !matches!(wparam.0, 8 | 10 | 13) && !edits(wparam.0 + 0x40)) {
                 return LRESULT(0);
             }
         }
@@ -1741,6 +1753,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     // SAFETY: default handling of a message we were called with.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Whether Ctrl and this letter do something to the text of a field.
+fn edits(vk: usize) -> bool {
+    matches!(u8::try_from(vk), Ok(b'A' | b'C' | b'V' | b'X' | b'Y' | b'Z'))
 }
 
 fn button_of(msg: u32) -> Button {
@@ -2111,6 +2128,60 @@ mod message_tests {
         send(WM_LBUTTONDOWN, 1);
         send(WM_LBUTTONUP, 0);
         assert_eq!(seen(), 0, "what begins in the field stays there");
+    }
+
+    #[test]
+    fn a_field_attached_late_or_twice_still_says_that_its_text_changed() {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        let surface = Surface::new(Kind::Popup { activate: false }, "late field test", Role::Window).unwrap();
+        let changes = || {
+            let mut msg = MSG::default();
+            // SAFETY: this thread's own messages, delivered to this test's own window.
+            unsafe {
+                while PeekMessageW(&mut msg, Some(surface.hwnd()), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::iter::from_fn(next_event).filter(|e| *e == (surface.id(), Event::TextChanged)).count()
+        };
+        let field = crate::TextField::new(surface.hwnd(), crate::Rect::new(0.0, 0.0, 100.0, 30.0), false, 14.0, crate::Rgba::HIT).unwrap();
+        field.prepare().unwrap();
+        field.set_text("a").unwrap();
+        assert_eq!(changes(), 0, "nothing is attached yet, so nobody hears it");
+        surface.set_text_field(Some(field.clone()));
+        assert_eq!(changes(), 1, "attaching it catches up");
+        field.set_text("ab").unwrap();
+        assert_eq!(changes(), 1);
+        surface.set_text_field(Some(field.clone()));
+        assert!(field.is_active(), "the same field again goes on as it was");
+        field.set_text("abc").unwrap();
+        assert_eq!(changes(), 1);
+    }
+
+    #[test]
+    fn shortcuts_that_edit_nothing_reach_the_app_from_a_field() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, SetKeyboardState, VK_CONTROL};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHAR, WM_KEYDOWN};
+        let surface = Surface::new(Kind::Popup { activate: false }, "shortcut test", Role::Window).unwrap();
+        let field = crate::TextField::new(surface.hwnd(), crate::Rect::new(0.0, 0.0, 100.0, 30.0), false, 14.0, crate::Rgba::HIT).unwrap();
+        field.set_text("dock").unwrap();
+        surface.set_text_field(Some(field.clone()));
+        let mut keys = [0; 256];
+        keys[usize::from(VK_CONTROL.0)] = 0x80;
+        // SAFETY: this thread's own focus and key state, and messages to this test's own window.
+        let press = |letter: u8| unsafe {
+            SendMessageW(surface.hwnd(), WM_KEYDOWN, Some(WPARAM(letter.into())), Some(LPARAM(1)));
+            SendMessageW(surface.hwnd(), WM_CHAR, Some(WPARAM(usize::from(letter) - 0x40)), Some(LPARAM(1)));
+            std::iter::from_fn(next_event).filter(|e| *e == (surface.id(), Event::Key(letter.into()))).count()
+        };
+        // SAFETY: as above; the key state ends with the test's thread.
+        unsafe {
+            let _ = SetFocus(Some(surface.hwnd()));
+            SetKeyboardState(&keys).unwrap();
+        }
+        assert_eq!(press(b'K'), 1);
+        assert_eq!(press(b'A'), 0, "selecting all is the field's");
+        assert_eq!(field.text().unwrap(), "dock");
     }
 
     #[test]

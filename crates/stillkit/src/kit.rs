@@ -24,7 +24,7 @@ use crate::icons::{Icon, IconSet};
 use crate::interact::{Interaction, State};
 use crate::layout::Align;
 use crate::scene::{DisplayList, Hit, HitId, Op};
-use crate::scroll::Scroll;
+use crate::scroll::{Rail, Scroll};
 use crate::text::{Text, TextStyle};
 use crate::theme::{TextRole, Theme};
 
@@ -1151,36 +1151,22 @@ impl<'a> Frame<'a> {
                 i += 1;
             }
         }
-        // The overlay scrollbar: inside the viewport, its thumb proportional to what shows.
-        let m = self.theme.metrics;
+        self.scrollbar(viewport, scroll, height, now);
+    }
+
+    /// The overlay scrollbar of a view that draws its own content (`height` device px tall),
+    /// inside the viewport's right edge. Its place is recorded for [`Scroll::pointer`].
+    pub fn scrollbar(&mut self, viewport: Rect, scroll: &Scroll, height: f32, now: Instant) {
+        let rail = Rail::new(self.theme, viewport, true, height, scroll.offset(now), self.s);
+        scroll.set_rail(rail);
         let alpha = scroll.bar(now);
-        let (w, inset) = (self.px(m.scrollbar), self.px(m.scrollbar_inset));
-        let track = Rect::new(
-            viewport.right - inset - w,
-            viewport.top + inset,
-            w,
-            (viewport.height() - 2.0 * inset).max(0.0),
-        );
-        let max = scroll.max();
-        let thumb_h = if height > 0.0 {
-            (track.height() * viewport.height() / height).max(self.px(28.0)).min(track.height())
-        } else {
-            track.height()
-        };
-        let y = if max > 0.0 {
-            track.top + (track.height() - thumb_h) * (offset / max)
-        } else {
-            track.top
-        };
         let color = self.theme.color.scrollbar;
+        // Always one operation, so that a bar that comes or goes changes nothing else.
+        let thumb = rail.map_or(Rect::new(viewport.right, viewport.top, 0.0, 0.0), |r| r.drawn(scroll.wide(), self.s));
         self.fill(
-            Rect::new(track.left, y.round(), w, thumb_h.round()),
-            w / 2.0,
-            if alpha > 0.0 && max > 0.0 {
-                color.with_alpha(color.a * alpha)
-            } else {
-                Rgba::TRANSPARENT
-            },
+            thumb,
+            thumb.width() / 2.0,
+            if alpha > 0.0 && rail.is_some() { color.with_alpha(color.a * alpha) } else { Rgba::TRANSPARENT },
         );
     }
 }

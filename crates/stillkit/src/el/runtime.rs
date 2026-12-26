@@ -198,6 +198,8 @@ struct Bar {
     offset: f32,
     max: f32,
     alpha: f32,
+    /// Under the pointer or held.
+    wide: bool,
 }
 
 /// A view, its state and everything retained between frames. Headless as is; [`super::run`]
@@ -989,6 +991,7 @@ impl<S> Runtime<S> {
                             offset,
                             max: view.max,
                             alpha,
+                            wide: view.wide(),
                         },
                     );
                 }
@@ -1160,7 +1163,13 @@ impl<S> Runtime<S> {
             Event::Leave => self.pointer = None,
             _ => {}
         }
+        if self.held_bar(event) {
+            return;
+        }
         if (!self.layers.is_empty() || !self.tips.is_empty()) && self.overlay_input(event) {
+            return;
+        }
+        if self.over_bar(event) {
             return;
         }
         if let Event::Release(p, Button::Right) = *event {
@@ -1793,6 +1802,86 @@ impl<S> Runtime<S> {
                 return;
             }
         }
+    }
+
+    /// The scrollbar of the element at `index`, where it lies now.
+    fn rail(&self, index: usize) -> Option<crate::Rail> {
+        let l = self.laid.get(index)?;
+        let view = self.scrolls.get(&l.id)?;
+        let rect = self.poses.get(index).map_or(l.rect, |p| p.rect);
+        let upright = view.axis == Axis::Vertical;
+        let along = if upright { rect.height() } else { rect.width() };
+        crate::Rail::new(&self.theme, rect, upright, along + view.max, view.offset(self.anim.t), self.scale)
+    }
+
+    /// A scrollbar held by the pointer follows it, wherever it goes; whether one is.
+    fn held_bar(&mut self, event: &Event) -> bool {
+        let Some((id, held)) = self.scrolls.iter().find_map(|(id, v)| Some((*id, v.held?))) else { return false };
+        let t = self.anim.t;
+        let at = match *event {
+            Event::Move(p) => Some(p.at),
+            Event::Release(_, Button::Left) | Event::CaptureLost | Event::Cancelled | Event::Deactivated => None,
+            // Neither the other buttons nor leaving the window end it.
+            Event::Press(..) | Event::DoubleClick(..) | Event::Release(..) | Event::Leave => return true,
+            _ => return false,
+        };
+        let index = self.laid.iter().position(|l| l.id == id);
+        let to = at.and_then(|at| Some(self.rail(index?)?.offset(held, at)));
+        let Some(view) = self.scrolls.get_mut(&id) else { return false };
+        match to {
+            Some(to) => {
+                view.to(to, None, t);
+            }
+            None => {
+                view.held = None;
+                view.approach(false, t);
+            }
+        }
+        self.scrolling = true;
+        self.stale_paint = true;
+        !matches!(event, Event::Deactivated)
+    }
+
+    /// The pointer over a scrollbar shows it, and the left button takes hold of it, before what
+    /// lies under it; whether the event was the scrollbar's.
+    fn over_bar(&mut self, event: &Event) -> bool {
+        if self.scrolls.is_empty() {
+            return false;
+        }
+        let (at, press) = match *event {
+            Event::Move(p) => (Some(p.at), false),
+            Event::Press(p, Button::Left) | Event::DoubleClick(p, Button::Left) => (Some(p.at), true),
+            Event::Leave => (None, false),
+            _ => return false,
+        };
+        // Of the scroll views around what the pointer is on, the innermost one whose bar it meets.
+        let mut on = at.and_then(|at| self.pointing.as_ref().unwrap_or(&self.list).hit_at(at)).and_then(|h| self.index_of_hit(h.id));
+        let mut found = None;
+        while let (Some(i), Some(at)) = (on, at) {
+            if let Some(rail) = self.rail(i).filter(|r| r.near(at)) {
+                found = Some((self.laid[i].id, rail, at));
+                break;
+            }
+            on = self.laid.get(i).and_then(|l| l.parent);
+        }
+        let t = self.anim.t;
+        let mut news = false;
+        for (id, view) in &mut self.scrolls {
+            news |= view.approach(found.is_some_and(|f| f.0 == *id), t);
+        }
+        if news {
+            self.scrolling = true;
+            self.stale_paint = true;
+        }
+        let Some((id, rail, at)) = found.filter(|_| press) else { return false };
+        if let Some(view) = self.scrolls.get_mut(&id) {
+            let held = rail.hold(at);
+            view.held = Some(held);
+            view.to(rail.offset(held, at), None, t);
+        }
+        self.scrolling = true;
+        self.stale_paint = true;
+        true
     }
 
     /// Scrolls every scroll view around the element at `index` just enough to show it,
@@ -2691,8 +2780,7 @@ fn paint_el<S>(
                     _ => super::field::paint(f, field, rect, spec.placeholder.as_deref(), caret, selection, hint, scroll_y),
                 }
                 if let Some(bar) = bar.filter(|_| live) {
-                    let extent = field.look.as_ref().map(|l| (l.rect.width(), field.shape.height() + l.rect.height() - l.content.height()));
-                    scrollbar(f, rect, extent, bar);
+                    scrollbar(f, rect, bar);
                 }
                 // What assistive technology reads and sets; a secure field tells nothing.
                 if live && !spec.secure {
@@ -2824,7 +2912,7 @@ fn paint_el<S>(
             w.nav.retain(|stop| stop.hit != me.hit || stop.index != index);
         }
         if let Some(bar) = w.bars.get(&index).filter(|_| live) {
-            scrollbar(f, rect, me.extent, *bar);
+            scrollbar(f, rect, *bar);
         }
     }
     if controls && !el.quiet {
@@ -2895,25 +2983,17 @@ fn focus_ring(f: &mut Frame, clip: Rect, rect: Rect, radius: f32, shown: f32) {
 
 /// A scroll view's overlay scrollbar inside `rect`'s far edge, its thumb as long as the share
 /// of the content that shows (always pushed, transparent while hidden).
-fn scrollbar(f: &mut Frame, rect: Rect, extent: Option<(f32, f32)>, bar: Bar) {
-    let m = f.theme.metrics;
-    let (w, inset, least) = (f.px(m.scrollbar), f.px(m.scrollbar_inset), f.px(28.0));
-    let (along, content) = match bar.axis {
-        Axis::Vertical => (rect.height(), extent.map_or(0.0, |e| e.1)),
-        Axis::Horizontal => (rect.width(), extent.map_or(0.0, |e| e.0)),
-    };
-    let track = (along - 2.0 * inset).max(0.0);
-    let thumb = if content > 0.0 { (track * along / content).max(least).min(track) } else { track };
-    let at = if bar.max > 0.0 { (track - thumb) * (bar.offset / bar.max) } else { 0.0 };
-    let thumb_rect = match bar.axis {
-        Axis::Vertical => Rect::new(rect.right - inset - w, (rect.top + inset + at).round(), w, thumb.round()),
-        Axis::Horizontal => Rect::new((rect.left + inset + at).round(), rect.bottom - inset - w, thumb.round(), w),
-    };
+fn scrollbar(f: &mut Frame, rect: Rect, bar: Bar) {
+    let upright = bar.axis == Axis::Vertical;
+    let along = if upright { rect.height() } else { rect.width() };
+    let scale = f.s;
+    let thumb = crate::Rail::new(f.theme, rect, upright, along + bar.max, bar.offset, scale)
+        .map_or(Rect::new(rect.right, rect.top, 0.0, 0.0), |rail| rail.drawn(bar.wide, scale));
     let color = f.theme.color.scrollbar;
     let shown = bar.alpha > 0.0 && bar.max > 0.0;
     f.fill(
-        thumb_rect,
-        w / 2.0,
+        thumb,
+        thumb.width().min(thumb.height()) / 2.0,
         if shown { color.with_alpha(color.a * bar.alpha) } else { Rgba::TRANSPARENT },
     );
 }

@@ -112,9 +112,9 @@ impl State {
         self.revision.set(self.revision.get().wrapping_add(1));
         if !self.posted.replace(true) {
             // SAFETY: a window notification, carrying no borrowed pointer.
-            let _ = unsafe {
-                PostMessageW(Some(self.window), WM_TEXT_INVALIDATED, WPARAM(0), LPARAM(0))
-            };
+            let sent = unsafe { PostMessageW(Some(self.window), WM_TEXT_INVALIDATED, WPARAM(0), LPARAM(0)) };
+            // Not taken (a full queue): the next change tries again.
+            self.posted.set(sent.is_ok());
         }
     }
 }
@@ -386,8 +386,12 @@ impl TextField {
     pub fn select_range(&self, range: std::ops::Range<u32>) {
         self.send(windows::Win32::UI::Controls::EM_SETSEL, WPARAM(range.start as usize), LPARAM(range.end as isize));
     }
-    /// Arm change notifications after attaching a field that was laid out while inactive.
-    /// Its previous posted invalidation may have arrived while the surface had no field.
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.inner.state.active.get()
+    }
+    /// Asks for a drawing, also when an earlier notice went by unheard: the surface does this
+    /// as it attaches a field, whose first notices may have come before it was there.
     pub fn request_redraw(&self) {
         self.inner.state.posted.set(false);
         self.inner.state.invalidate();

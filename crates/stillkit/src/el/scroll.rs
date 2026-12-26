@@ -27,6 +27,10 @@ pub(crate) struct ScrollView {
     /// It was sent to its end, along this spring. The end moves while rows whose heights were
     /// guesses are measured on the way, and the view goes with it.
     ending: Option<Option<Spring>>,
+    /// The pointer is over the scrollbar.
+    near: bool,
+    /// How far into the scrollbar's thumb the pointer holds it.
+    pub held: Option<f32>,
     /// The offset and scrollbar opacity in the last paint.
     pub shown: (f32, f32),
 }
@@ -40,6 +44,8 @@ impl ScrollView {
             viewport: 0.0,
             active: None,
             ending: None,
+            near: false,
+            held: None,
             shown: (0.0, 0.0),
         }
     }
@@ -125,8 +131,26 @@ impl ScrollView {
         }
     }
 
+    /// The scrollbar is under the pointer or held: thicker, and it stays.
+    pub fn wide(&self) -> bool {
+        self.near || self.held.is_some()
+    }
+
+    /// The pointer came to the scrollbar or left it; whether that is news.
+    pub fn approach(&mut self, near: bool, t: f64) -> bool {
+        let news = self.near != near;
+        if news {
+            self.near = near;
+            self.active = Some(t);
+        }
+        news
+    }
+
     /// The scrollbar's opacity at `t`, on 8-bit steps: shown while it scrolls, then fading.
     pub fn bar(&self, t: f64, theme: &Theme) -> f32 {
+        if self.wide() && self.max > 0.0 {
+            return 1.0;
+        }
         let Some(active) = self.active.filter(|_| self.max > 0.0) else {
             return 0.0;
         };
@@ -147,7 +171,7 @@ impl ScrollView {
             self.active = None;
             self.ending = None;
         }
-        gliding || self.active.is_some()
+        gliding || self.active.is_some() && !self.wide()
     }
 }
 
