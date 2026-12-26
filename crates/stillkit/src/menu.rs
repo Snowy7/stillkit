@@ -269,23 +269,14 @@ pub fn layout<C>(items: &[Entry<C>], tokens: &Tokens, scale: f32, text: &mut Tex
 }
 
 /// Where the root menu's top-left goes: at the cursor, flipped to open leftward or upward where
-/// it would run off `work`, then kept inside it.
+/// it would run off `work`, or moved just as far as it takes where it fits on neither side.
 pub fn place(size: (i32, i32), anchor: (i32, i32), work: Edges) -> (i32, i32) {
     let (w, h) = size;
-    let x = if anchor.0 + w > work.2 {
-        anchor.0 - w
-    } else {
-        anchor.0
+    let along = |at: i32, size: i32, from: i32, to: i32| {
+        let flipped = at + size > to && at - size >= from;
+        (if flipped { at - size } else { at }).clamp(from, (to - size).max(from))
     };
-    let y = if anchor.1 + h > work.3 {
-        anchor.1 - h
-    } else {
-        anchor.1
-    };
-    (
-        x.clamp(work.0, (work.2 - w).max(work.0)),
-        y.clamp(work.1, (work.3 - h).max(work.1)),
-    )
+    (along(anchor.0, w, work.0, work.2), along(anchor.1, h, work.1, work.3))
 }
 
 /// Which side of an avoided surface receives an attached popup.
@@ -693,6 +684,9 @@ pub struct Menu<C> {
     /// window costs about 20 ms here, more than the rest of opening a menu, so they are made
     /// ahead of time and reused.
     pool: Vec<(Surface, bool)>,
+    /// Where the pointer was when the menu opened, until it moves: a row that comes to lie under
+    /// it isn't chosen by that alone, nor its submenu opened.
+    rests: Option<(i32, i32)>,
     open_motion: Option<MenuMotion>,
     presentation: Option<(Tokens, MenuMotion)>,
     interaction_timings: Option<InteractionTimings>,
@@ -711,6 +705,7 @@ impl<C: Clone> Menu<C> {
             tokens: Tokens::default(),
             panels: Vec::new(),
             pool: Vec::new(),
+            rests: None,
             open_motion: None,
             presentation: None,
             interaction_timings: None,
@@ -761,6 +756,7 @@ impl<C: Clone> Menu<C> {
     fn open_at(&mut self,ui:&mut Ui,items:Vec<Entry<C>>,anchor:(i32,i32),screen:Screen,tokens:&Tokens,attachment:Option<Attachment>)->Result<()> {
         let started = std::time::Instant::now();
         self.close();
+        self.rests = Some(anchor);
         self.attachment=attachment;
         self.interaction_timings = self
             .own_interaction
@@ -1011,6 +1007,10 @@ impl<C: Clone> Menu<C> {
                 None
             }
             Event::Move(p) => {
+                if self.rests == Some(p.screen) {
+                    return None;
+                }
+                self.rests = None;
                 if let Some((panel, target)) = self.under(p.screen) {
                     self.select(ui, panel, target, false);
                 }
@@ -1629,6 +1629,7 @@ mod tests {
         assert_eq!(place(size, (1800, 900), work), (1560, 500));
         // A menu taller than the screen still starts on screen.
         assert_eq!(place((240, 2000), (100, 500), work), (100, 0));
+        assert_eq!(place((240, 700), (100, 500), work), (100, work.3 - 700), "no further than needed");
         // A second monitor to the left (negative coordinates).
         assert_eq!(place(size, (-100, 100), (-2560, 0, 0, 1440)), (-340, 100));
     }
