@@ -416,8 +416,9 @@ fn panel_view<C>(
             // The engine draws the glass (and its tint) under the body; this only takes clicks.
             Rgba::HIT
         } else {
-            // Nearly opaque whatever the theme says: a tint has nothing behind it to blur.
-            tint.with_alpha(tint.a.clamp(0.7, 1.0))
+            // Nearly opaque whatever the theme says: nothing blurs what is behind it. All the more
+            // for a style that wants glass and can't have it now.
+            tint.with_alpha(tint.a.clamp(if crate::glass::wanted() { 0.97 } else { 0.7 }, 1.0))
         },
     });
     if tokens.border {
