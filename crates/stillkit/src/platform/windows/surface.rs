@@ -1952,6 +1952,7 @@ fn answers(window: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::POINT;
+    use windows::core::PCWSTR;
 
     /// The window manager's own hidden window stands in for an elevated program's.
     #[test]
@@ -1974,8 +1975,30 @@ mod tests {
         }
     }
 
+    /// Runs `test` on an invisible desktop of its own, where no other test's windows come between.
+    fn on_own_desktop(name: &str, test: impl FnOnce() + Send + 'static) {
+        windows::core::link!("user32.dll" "system" fn CreateDesktopW(name: PCWSTR, device: usize, mode: usize, flags: u32, access: u32, security: usize) -> isize);
+        windows::core::link!("user32.dll" "system" fn SetThreadDesktop(desktop: isize) -> i32);
+        let name = windows::core::HSTRING::from(format!("{name} {}", std::process::id()));
+        let thread = std::thread::spawn(move || {
+            // SAFETY: a new desktop for a thread that has no windows yet; it ends with the process.
+            unsafe {
+                let desktop = CreateDesktopW(PCWSTR(name.as_ptr()), 0, 0, 0, 0x1ff, 0);
+                assert!(desktop != 0 && SetThreadDesktop(desktop) != 0, "a desktop of its own");
+            }
+            test();
+        });
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     #[test]
     fn a_hidden_window_over_the_desktop_does_not_split_the_band() {
+        on_own_desktop("band", the_band_stays_whole);
+    }
+
+    fn the_band_stays_whole() {
         use windows::Win32::UI::WindowsAndMessaging::*;
         use windows::core::w;
         // SAFETY: hidden windows of this test. The first stands in for the desktop, the second
