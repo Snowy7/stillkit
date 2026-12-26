@@ -52,6 +52,9 @@ impl<S> Runtime<S> {
                 dropped = true;
             }
         }
+        // One that left the view took its state along, but the window still has its RichEdit, which
+        // would go on taking the keys.
+        dropped |= self.fields.values().all(|f| f.native.is_none()) && surface.text_field().is_some_and(|f| f.is_el());
         if dropped {
             surface.set_text_field(None);
             self.stale_paint = true;
@@ -189,15 +192,17 @@ mod tests {
     #[derive(Default)]
     struct Form {
         name: String,
+        /// The field is gone from the view.
+        done: bool,
     }
 
     fn view(s: &Form) -> El<Form> {
-        col().pad(8.0).child(
+        col().pad(8.0).children((!s.done).then(|| {
             text_input("name")
                 .w(200.0)
                 .value(s.name.as_str())
-                .on_input(|s: &mut Form, t| s.name = t.chars().filter(|c| *c != '!').collect()),
-        )
+                .on_input(|s: &mut Form, t| s.name = t.chars().filter(|c| *c != '!').collect())
+        }))
         .child(el().key("next").focusable().w(10.0).h(10.0))
     }
 
@@ -236,5 +241,13 @@ mod tests {
         rt.sync_text_input(&surface);
         assert!(rt.fields[&id].native.is_none(), "blur drops the RichEdit");
         assert_eq!(rt.presented("name").unwrap().text.as_deref(), Some("Hi"));
+
+        // A field that leaves the view while it has the focus gives the keys back too.
+        assert!(rt.click("name"));
+        pump(&mut rt);
+        assert!(surface.text_field().is_some());
+        rt.update_instant(|s| s.done = true);
+        pump(&mut rt);
+        assert!(surface.text_field().is_none(), "the window keeps no field that is gone");
     }
 }
