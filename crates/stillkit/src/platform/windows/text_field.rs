@@ -60,6 +60,8 @@ impl HostVTable {
 const DARK: u32 = 0x1c1c1c;
 struct State {
     allow_focus: Cell<bool>,
+    /// In use in the window, by `focus` or `prepare`; without that RichEdit draws another view.
+    active: Cell<bool>,
     window: HWND,
     rect: Cell<RECT>,
     revision: Cell<u64>,
@@ -164,6 +166,7 @@ impl TextField {
         }
         let state = Rc::new(State {
             allow_focus: Cell::new(true),
+            active: Cell::default(),
             window,
             rect: Cell::new(winrect(rect)),
             revision: Cell::new(0),
@@ -393,6 +396,7 @@ impl TextField {
     /// Prepare an inactive specimen for drawing; focus/capture stay disabled until `focus`.
     pub fn prepare(&self) -> Result<()> {
         self.inner.state.allow_focus.set(false);
+        self.inner.state.active.set(true);
         // SAFETY: layout activation on the owning UI thread, with the field's client rect.
         unsafe { self.inner.services.OnTxInPlaceActivate(&mut self.inner.state.rect.get())?; }
         Ok(())
@@ -400,6 +404,7 @@ impl TextField {
     /// The hit with keyboard focus.
     pub fn focus(&self) {
         self.inner.state.allow_focus.set(true);
+        self.inner.state.active.set(true);
         // SAFETY: the field's surface lives throughout the field's use.
         unsafe {
             let _ = SetForegroundWindow(self.inner.state.window);
@@ -420,6 +425,7 @@ impl TextField {
             let _ = self.inner.services.OnTxUIDeactivate();
             let _ = self.inner.services.OnTxInPlaceDeactivate();
         }
+        self.inner.state.active.set(false);
         self.kill_timers();
     }
     /// Makes this an `el` field's RichEdit: keys follow `el`'s policy (a key it refuses goes to
@@ -512,7 +518,7 @@ impl TextField {
                 target,
                 &mut bounds,
                 std::ptr::null_mut(),
-                TXTVIEW_ACTIVE.0,
+                if self.inner.state.active.get() { TXTVIEW_ACTIVE } else { TXTVIEW_INACTIVE }.0,
             )
         };
         self.inner.state.drawing.set(false);
@@ -993,6 +999,27 @@ mod tests {
             field.send(WM_KEYDOWN, WPARAM(0x2e), LPARAM(1));
             assert_eq!(field.text().unwrap(), "", "multiline {multiline}, rich {rich}");
         }
+    }
+
+    #[test]
+    fn words_stay_in_a_field_without_the_keys() {
+        let mut ui = Ui::new().unwrap();
+        let surface = Surface::new(Kind::Popup { activate: false }, "Words test", Role::TextInput).unwrap();
+        let rect = Rect::new(0.0, 0.0, 120.0, 30.0);
+        let field = TextField::new(surface.hwnd(), rect, false, 18.0, Rgba::rgb8([255; 3], 1.0)).unwrap();
+        let mut ink = |field: &TextField| -> u32 {
+            let ops = vec![Op::TextField { rect, field: field.clone(), revision: field.revision() }];
+            let image = render(&mut ui, &DisplayList { ops, ..Default::default() }, 120, 30).unwrap();
+            image.pixels.as_chunks::<4>().0.iter().map(|p| u32::from(p[3])).sum()
+        };
+        assert_eq!(ink(&field), 0);
+        field.set_text("words").unwrap();
+        let never = ink(&field);
+        field.prepare().unwrap();
+        let with = ink(&field);
+        field.blur();
+        let after = ink(&field);
+        assert!(with > 0 && never == with && after == with, "never {never}, with {with}, after {after}");
     }
 
     #[test]
