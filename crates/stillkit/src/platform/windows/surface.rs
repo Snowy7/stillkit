@@ -192,6 +192,9 @@ pub(crate) struct Shared {
     /// Where a left click activates a never-activated window ([`Surface::set_click_activates`]).
     activates: RefCell<Vec<crate::geom::Rect>>,
     field: RefCell<Option<crate::TextField>>,
+    /// The left button went down on the app's own content: until it is up its moves are the app's
+    /// too, also over a text field (which that press may just have put there).
+    held: Cell<bool>,
     a11y: RefCell<Option<A11y>>,
     semantics: RefCell<Vec<(HitId, crate::Semantics)>>,
     /// A GPU surface's drawn bounds (surface px), for `WM_NCHITTEST`: without a layered bitmap
@@ -452,6 +455,7 @@ impl Surface {
             restacking: Cell::new(false),
             activates: RefCell::new(Vec::new()),
             field: RefCell::new(None),
+            held: Cell::new(false),
             semantics: RefCell::default(),
             a11y: RefCell::new(Some(if deferred {
                 A11y::deferred(hwnd, role, name.into())
@@ -1493,6 +1497,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_LBUTTONDOWN && in_field && !focused {
             field.focus();
         }
+        const MK_LBUTTON: usize = 1;
+        let held = shared.held.get() && (msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE && wparam.0 & MK_LBUTTON != 0);
         // The app's own say in what a key or a press means in its field.
         if !field.is_el() {
             use super::text_field::FieldInput;
@@ -1575,7 +1581,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_TIMER && field.timer(wparam.0) {
             return field.send(msg, WPARAM(wparam.0 - 0x50000), lparam);
         }
-        if (mouse && (in_field || captured))
+        if (mouse && !held && (in_field || captured))
             || (keyboard && focused && wparam.0 != 27 && !refused)
             || msg == WM_SETFOCUS
             || msg == WM_KILLFOCUS
@@ -1643,7 +1649,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (ox, oy) = client_origin(hwnd);
             push(id, Event::FilesDropped(Pointer { at: Point::new(at.x as f32, at.y as f32), screen: (ox + at.x, oy + at.y) }));
         }
-        WM_CAPTURECHANGED => push(id, Event::CaptureLost),
+        // Taking the capture while already having it reports a change too: to this window.
+        WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => push(id, Event::CaptureLost),
         WM_MOUSEWHEEL => {
             let mut at = POINT {
                 x: i32::from(lparam.0 as i16),
@@ -1669,10 +1676,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let (p, b) = button(button_of(msg));
+            if b == Button::Left {
+                shared.held.set(true);
+            }
             push(id, Event::Press(p, b));
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             let (p, b) = button(button_of(msg));
+            if b == Button::Left {
+                shared.held.set(false);
+            }
             push(id, Event::Release(p, b));
         }
         WM_KEYDOWN => push(id, Event::Key(wparam.0 as u16)),
@@ -2052,6 +2065,30 @@ mod tests {
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn a_press_that_opens_a_text_field_ends_where_it_began() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let surface = Surface::new(Kind::Popup { activate: false }, "press test", Role::Window).unwrap();
+        // SAFETY: sends mouse messages to this test's own window.
+        let send = |msg: u32, buttons: usize| unsafe {
+            SendMessageW(surface.hwnd(), msg, Some(WPARAM(buttons)), Some(LPARAM(10 << 16 | 20)));
+        };
+        let seen = || {
+            let events = std::iter::from_fn(next_event).filter(|(id, _)| *id == surface.id());
+            events.filter(|(_, e)| matches!(e, Event::Press(..) | Event::Move(_) | Event::Release(..))).count()
+        };
+        send(WM_LBUTTONDOWN, 1);
+        let field = crate::TextField::new(surface.hwnd(), crate::Rect::new(0.0, 0.0, 100.0, 30.0), false, 14.0, crate::Rgba::HIT).unwrap();
+        surface.set_text_field(Some(field));
+        send(WM_MOUSEMOVE, 1);
+        send(WM_LBUTTONUP, 0);
+        assert_eq!(seen(), 3, "press, move and release are the app's");
+        send(WM_MOUSEMOVE, 0);
+        send(WM_LBUTTONDOWN, 1);
+        send(WM_LBUTTONUP, 0);
+        assert_eq!(seen(), 0, "what begins in the field stays there");
+    }
 
     #[test]
     fn a_popup_asked_to_close_says_so_and_stays() {

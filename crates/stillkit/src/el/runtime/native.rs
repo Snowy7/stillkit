@@ -41,6 +41,15 @@ pub(super) fn native_rect(f: &Field) -> Option<Rect> {
     })
 }
 
+impl Field {
+    /// What the runtime's own editor selected is selected in the RichEdit too, if there is one.
+    pub(super) fn select_native(&self) {
+        if let Some(native) = &self.native {
+            native.select_range(utf16(&self.ed.text, self.ed.selection()));
+        }
+    }
+}
+
 impl<S> Runtime<S> {
     pub(super) fn sync_rich_edit(&mut self, surface: &Surface) {
         let want = self.focused_field().map(|(_, id, spec)| (id, spec.secure, spec.read_only));

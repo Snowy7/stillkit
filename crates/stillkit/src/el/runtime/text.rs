@@ -415,6 +415,9 @@ impl<S> Runtime<S> {
                     f.ed.select(sel.from.start..unit.end.max(sel.from.end));
                 }
                 if f.ed.selection() != before {
+                    // The press that gave the field the keys may go on as a drag over it.
+                    #[cfg(windows)]
+                    f.select_native();
                     self.edited(sel.id, false);
                 }
                 true
