@@ -48,8 +48,10 @@ fn step(delta: i16, lines: Option<f32>, s: f32, viewport: f32) -> f32 {
 /// The frame interval while gliding or fading.
 const FRAME: Duration = Duration::from_millis(8);
 
-/// Design px from the view's edge in which the pointer can take hold of the bar.
+/// Design px from the view's edge in which the pointer can take hold of the bar, and how far
+/// beyond it, where a list keeps some room to the edge of its window.
 const REACH: f32 = 13.0;
+const BEYOND: f32 = 10.0;
 
 /// An overlay scrollbar as it lies on screen, and what a place on it means.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,10 +85,11 @@ impl Rail {
         let room = track - length;
         let at = room * (offset / max).clamp(0.0, 1.0);
         let reach = (REACH * s).min(if upright { view.width() } else { view.height() });
+        let wide = reach + BEYOND * s;
         Some(if upright {
             Self {
                 thumb: Rect::new(view.right - inset - w, (view.top + inset + at).round(), w, length.round()),
-                reach: Rect::new(view.right - reach, view.top, reach, along),
+                reach: Rect::new(view.right - reach, view.top, wide, along),
                 start: view.top + inset,
                 room,
                 max,
@@ -95,7 +98,7 @@ impl Rail {
         } else {
             Self {
                 thumb: Rect::new((view.left + inset + at).round(), view.bottom - inset - w, length.round(), w),
-                reach: Rect::new(view.left, view.bottom - reach, along, reach),
+                reach: Rect::new(view.left, view.bottom - reach, along, wide),
                 start: view.left + inset,
                 room,
                 max,
