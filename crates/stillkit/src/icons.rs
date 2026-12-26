@@ -52,6 +52,7 @@ pub fn from_system_glyph(glyph: char) -> Option<Icon> {
         '\u{E8A5}' => Icon::File,
         '\u{E710}' => Icon::Add,
         '\u{E7E8}' => Icon::Power,
+        '\u{E720}' => Icon::Mic,
         '\u{E777}' => Icon::Restart,
         '\u{E748}' => Icon::SignOut,
         '\u{E72E}' => Icon::Lock,
@@ -405,6 +406,7 @@ impl Icon {
             },
             Self::Mute => '\u{E74F}',
             Self::Speaker => '\u{E7F5}',
+            Self::Mic => '\u{E720}',
             Self::Wifi(level) => match level {
                 0 => '\u{E872}',
                 1 => '\u{E873}',
