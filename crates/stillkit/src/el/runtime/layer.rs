@@ -37,6 +37,8 @@ pub(super) struct Layer<S> {
     pub len: usize,
     /// Drawn in a popup surface of its own.
     pub escaped: bool,
+    /// The spot on its own box it grows from: where its anchor is.
+    pub origin: (f32, f32),
 }
 
 impl<S> Layer<S> {
@@ -216,6 +218,7 @@ impl<S> Runtime<S> {
                     at: 0,
                     len: 0,
                     escaped: false,
+                    origin: (0.5, 0.5),
                 },
                 el,
             ));
@@ -390,6 +393,16 @@ impl<S> Runtime<S> {
             let bounds = portal.unwrap_or(window);
             let inside = if anchor.is_some() { inset(bounds) } else { bounds };
             let mut to = spot(inside);
+            // At a point (a context menu): beside the pointer wherever the screen has room, as
+            // the system's own menus, instead of turned round to stay in the window.
+            if let (Some(screen), true, Some(a), None) = (screen, layer.kind.escapes(), anchor, portal)
+                && a.is_empty()
+                && screen.contains(Point::new(a.left, a.top))
+            {
+                to = spot(inset(screen));
+                let placed = Rect::new(to.x, to.y, r.width(), r.height());
+                layer.escaped = placed.intersect(window) != placed;
+            }
             // Squeezed onto its anchor (or bigger than the window): it goes to the screen.
             // (Not from a portal: its window is where it shows.)
             if let (Some(screen), true, Some(a), None) = (screen, layer.kind.escapes(), anchor, portal) {
@@ -407,6 +420,11 @@ impl<S> Runtime<S> {
                 }
                 let placed = Rect::new(to.x, to.y, r.width(), r.height());
                 layer.escaped |= covered.iter().any(|c| c.intersects(&placed));
+            }
+            if let Some(a) = anchor {
+                let part = |at: f32, start: f32, len: f32| ((at - start) / len.max(1.0)).clamp(0.0, 1.0);
+                let c = a.center();
+                layer.origin = (part(c.x, to.x, r.width()), part(c.y, to.y, r.height()));
             }
             let (dx, dy) = (to.x - r.left, to.y - r.top);
             for l in &mut laid[e..e + len] {
@@ -505,12 +523,20 @@ impl<S> Runtime<S> {
         self.poses.get(index).map(|p| p.rect).or_else(|| self.laid.get(index).map(|l| l.rect))
     }
 
+    /// On what opened it, whose press is that element's own (it closes it again). An overlay
+    /// that hangs from a point or from another element inside the one declaring it (a page
+    /// declaring its context menu) is only opened there: presses on the rest are outside.
     fn on_trigger(&self, layer: &Layer<S>, at: Point) -> bool {
-        layer
+        let declared = layer
             .trigger
             .and_then(|t| self.laid.iter().position(|l| l.id == t))
-            .and_then(|i| self.shown_at(i))
-            .is_some_and(|r| r.contains(at))
+            .and_then(|i| self.shown_at(i));
+        match self.anchors.get(&layer.id) {
+            Some(anchor) if layer.anchor != Anchor::Trigger => {
+                anchor.contains(at) || declared.is_some_and(|r| r.contains(at) && !r.contains(anchor.center()))
+            }
+            _ => declared.is_some_and(|r| r.contains(at)),
+        }
     }
 
     /// Pointer input as the overlays see it first; whether it goes no further. A press
@@ -520,7 +546,7 @@ impl<S> Runtime<S> {
     pub(super) fn overlay_input(&mut self, event: &crate::Event) -> bool {
         use crate::Event;
         match *event {
-            Event::Press(p, _) | Event::DoubleClick(p, _) => {
+            Event::Press(p, button) | Event::DoubleClick(p, button) => {
                 // A press closes a tooltip, and its trigger shows none until the pointer leaves.
                 self.hide_tip();
                 let under = self.pointing.as_ref().unwrap_or(&self.list).hit_at(p.at).map(|h| h.id);
@@ -542,7 +568,15 @@ impl<S> Runtime<S> {
                 if kept {
                     self.ix.pressed = None;
                 }
+                // A menu asked for elsewhere: this press closes the old one, and its release
+                // opens the next, as the system's menus do.
+                self.asked_again =
+                    kept && button == crate::Button::Right && !self.layers.iter().any(|l| l.kind == Kind::Dialog);
                 kept
+            }
+            Event::Release(p, crate::Button::Right) if std::mem::take(&mut self.asked_again) => {
+                self.context_at(p.at);
+                true
             }
             Event::Move(p) | Event::Release(p, _) => {
                 let blocked = self.trap().is_some_and(|l| {
@@ -787,6 +821,7 @@ fn tip_layer<S>(trigger: u64, text: &Arc<str>) -> (Layer<S>, El<S>) {
             at: 0,
             len: 0,
             escaped: false,
+            origin: (0.5, 0.5),
         },
         tooltip_el(key, text).absolute(0.0, 0.0),
     )

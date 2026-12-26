@@ -383,6 +383,18 @@ pub fn view_animated<C>(
     panel_view(items, layout, hover, tokens, motion, None)
 }
 
+/// The room of an arrow that says a long menu goes on, in rows.
+const MORE: f32 = 0.6;
+
+/// Between which heights the rows of a panel show: `more` is kept for an arrow at an end that
+/// has further rows.
+fn visible(layout: &Layout, pad: f32, more: f32) -> (f32, f32) {
+    let (top, bottom) = (pad, layout.height - pad);
+    let above = layout.rows.first().is_some_and(|row| row.top < top - 0.5);
+    let below = layout.rows.last().is_some_and(|row| row.top + row.height > bottom + 0.5);
+    (if above { top + more } else { top }, if below { bottom - more } else { bottom })
+}
+
 fn panel_view<C>(
     items: &[Entry<C>],
     layout: &Layout,
@@ -430,9 +442,26 @@ fn panel_view<C>(
         });
     }
     let mut hits = Vec::with_capacity(items.len());
+    // A menu taller than the screen says with an arrow where it goes on.
+    let (first, last) = visible(layout, m.pad, m.row * MORE);
+    for (icon, there, y) in [
+        (icons::Icon::ChevronUp, first > m.pad, body.top + m.pad),
+        (icons::Icon::ChevronDown, last < layout.height - m.pad, body.bottom - m.pad - m.row * MORE),
+    ] {
+        if there {
+            let size = (12.0 * s).round();
+            let strip = Rect::new(body.left, y, body.width(), m.row * MORE);
+            ops.push(Op::Icon {
+                rect: strip.place(size, size, crate::Align::Center, crate::Align::Center),
+                icon,
+                weight: 1.35 * s.min(1.5),
+                color: c.text.with_alpha(c.text.a * 0.6),
+            });
+        }
+    }
     for (index, (item, row)) in items.iter().zip(&layout.rows).enumerate() {
         let top = body.top + row.top;
-        if row.top < m.pad - 0.5 || row.top + row.height > layout.height - m.pad + 0.5 {
+        if row.top < first - 0.5 || row.top + row.height > last + 0.5 {
             continue;
         }
         if let Entry::Separator = item {
@@ -1144,11 +1173,13 @@ impl<C: Clone> Menu<C> {
             if let Some(row) = target {
                 let p = &mut self.panels[panel];
                 let r = &p.natural.rows[row];
-                let pad = self.tokens.menu.pad * p.layout.scale;
-                if r.top - p.scroll < pad {
-                    p.scroll = r.top - pad;
-                } else if r.top + r.height - p.scroll > p.layout.height - pad {
-                    p.scroll = r.top + r.height - p.layout.height + pad;
+                let menu = self.tokens.menu.scaled(p.layout.scale);
+                let (first, last) = visible(&p.layout, menu.pad, menu.row * MORE);
+                let most = (p.natural.height - p.layout.height).max(0.0);
+                if r.top - p.scroll < first {
+                    p.scroll = (r.top - menu.pad - menu.row * MORE).clamp(0.0, most);
+                } else if r.top + r.height - p.scroll > last {
+                    p.scroll = (r.top + r.height - p.layout.height + menu.pad + menu.row * MORE).clamp(0.0, most);
                 }
             }
             self.panels[panel].hover = target;
@@ -1470,9 +1501,19 @@ mod tests {
         .unwrap();
         let screen = screen_at(100, 100);
         assert!(menu.panels[0].layout.height <= (screen.work.3 - screen.work.1) as f32);
-        for _ in 0..150 {
+        let arrows = |menu: &Menu<u32>| -> Vec<icons::Icon> {
+            let ops = &menu.panels[0].surface.shown().ops;
+            ops.iter().filter_map(|op| if let Op::Icon { icon, .. } = op { Some(*icon) } else { None }).collect()
+        };
+        assert_eq!(arrows(&menu), [icons::Icon::ChevronDown]);
+        for step in 0..150u32 {
             menu.key(&mut ui, DOWN);
+            assert!(menu.panels[0].surface.shown().hits.iter().any(|h| h.id == step), "{step} shows");
+            if step == 75 {
+                assert_eq!(arrows(&menu), [icons::Icon::ChevronUp, icons::Icon::ChevronDown]);
+            }
         }
+        assert_eq!(arrows(&menu), [icons::Icon::ChevronUp]);
         let p = &menu.panels[0];
         assert_eq!(p.hover, Some(149));
         assert!(p.scroll > 0.0);

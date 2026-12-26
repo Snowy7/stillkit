@@ -267,6 +267,8 @@ pub struct Runtime<S> {
     /// Tooltip triggers of the last view run, by identity.
     tips: Vec<(u64, Arc<str>)>,
     tip: Tip,
+    /// The secondary button went down beside an open menu: its release opens another.
+    asked_again: bool,
     /// Elements with a timeout, by identity: when it fires (`None` once it has).
     timers: HashMap<u64, Option<Duration>>,
     /// Where focus goes back to when an overlay that took it closes, by its identity.
@@ -395,6 +397,7 @@ impl<S: 'static> Runtime<S> {
             entries: 0,
             tips: Vec::new(),
             tip: Tip::default(),
+            asked_again: false,
             timers: HashMap::new(),
             returns: HashMap::new(),
             shown: Vec::new(),
@@ -827,6 +830,9 @@ impl<S> Runtime<S> {
         self.spins.retain(|id, _| ids.contains(id));
         let prev: HashSet<u64> = self.laid.iter().map(|l| l.id).collect();
         self.anim.retarget(&laid, &targets, &prev, mode);
+        for layer in &self.layers {
+            self.anim.grow_from(layer.id, layer.origin);
+        }
         self.laid = laid;
         self.targets = targets;
         self.sync_fields();

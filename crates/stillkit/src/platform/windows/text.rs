@@ -11,11 +11,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE, DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE, DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, DWRITE_FONT_AXIS_TAG_WEIGHT,
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
+    DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_METRICS,
     DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory6, IDWriteTextFormat, IDWriteTextLayout,
     IDWriteTextLayout1,
@@ -23,6 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{BOOL, HSTRING, Interface, w};
 
 pub use crate::text_style::{TextStyle, VARIABLE};
+use crate::el::rich::{reads_left, rtl};
 impl TextStyle {
     fn key(&self) -> FormatKey {
         FormatKey {
@@ -143,6 +145,9 @@ impl Text {
             return text.into();
         }
         let ellipsis = self.measure("…", style).0;
+        if reads_left(text) {
+            return self.fit_read(text, style, width, ellipsis);
+        }
         let Some(layout) = self.layout(text, style) else {
             return text.into();
         };
@@ -164,6 +169,41 @@ impl Text {
             .map(|c| c.unwrap_or('\u{FFFD}'))
             .collect();
         format!("{}…", kept.trim_end()).into()
+    }
+
+    /// [`fit`](Self::fit) for text with letters read from the right: what stands at the end of
+    /// the room is not what is read last, so its letters are counted in the order they are read.
+    fn fit_read(&mut self, text: &str, style: &TextStyle, width: f32, ellipsis: f32) -> Arc<str> {
+        let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); text.encode_utf16().count()];
+        let mut count = 0;
+        let Some(layout) = self.layout(text, style) else { return text.into() };
+        // SAFETY: the layout is live; a text has no more clusters than UTF-16 units.
+        if unsafe { layout.GetClusterMetrics(Some(&mut clusters), &mut count) }.is_err() {
+            return text.into();
+        }
+        let (mut room, mut kept) = (width - ellipsis, 0);
+        for cluster in &clusters[..count as usize] {
+            room -= cluster.width;
+            if room < 0.0 {
+                break;
+            }
+            kept += usize::from(cluster.length);
+        }
+        let mut units = 0;
+        let end = text.char_indices().find(|(_, c)| {
+            units += c.len_utf16();
+            units > kept
+        });
+        let mut kept = &text[..end.map_or(text.len(), |(at, _)| at)];
+        loop {
+            let cut: Arc<str> = format!("{}…", kept.trim_end()).into();
+            // The last letter of a word is wider than inside one.
+            let Some((shorter, _)) = kept.char_indices().next_back() else { return cut };
+            if self.measure(&cut, style).0 <= width {
+                return cut;
+            }
+            kept = &kept[..shorter];
+        }
     }
 
     /// `text` wrapped at word boundaries into lines `width` device pixels wide, at most `max`
@@ -340,7 +380,14 @@ impl Text {
                 let _ = layout.SetCharacterSpacing(0.0, style.tracking, 0.0, range);
             }
             let mut metrics = DWRITE_TEXT_METRICS::default();
+            if rtl(text) == Some(true) {
+                let _ = layout.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
             layout.GetMetrics(&mut metrics).ok()?;
+            if rtl(text) == Some(true) {
+                // Its line starts at the right of the box, which is where the text ends.
+                let _ = layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace);
+            }
             Some(Laid {
                 layout,
                 width: metrics.widthIncludingTrailingWhitespace,
@@ -445,6 +492,27 @@ mod tests {
             2,
             "breaks kept"
         );
+    }
+
+    #[test]
+    fn text_read_from_the_right_keeps_its_beginning_when_cut() {
+        let mut text = Text::new().unwrap();
+        let style = TextStyle::new("Segoe UI", 13.0);
+        let long = "الاجتماع هل هو يوم الأحد أو يوم الاثنين القادم؟";
+        let whole = text.measure(long, &style).0;
+        for width in [60.0, 120.0, 180.0] {
+            let cut = text.fit(long, &style, width);
+            let kept = cut.strip_suffix('…').unwrap();
+            assert!(long.starts_with(kept), "{cut}");
+            let used = text.measure(&cut, &style).0;
+            assert!(used <= width && used > width - 20.0, "{cut}: {used} of {width}");
+            // The dots are where the text ends, at the left.
+            let stops = crate::platform::current::caret::stops(&mut text, &cut, &style);
+            assert!(stops[0] > used - 1.0 && *stops.last().unwrap() < 1.0, "{stops:?}");
+        }
+        assert_eq!(&*text.fit(long, &style, whole), long);
+        let mixed = text.fit("Meeting الاجتماع هل هو يوم الأحد", &style, 100.0);
+        assert!(mixed.starts_with("Meeting ال") && mixed.ends_with('…'), "{mixed}");
     }
 
     #[test]

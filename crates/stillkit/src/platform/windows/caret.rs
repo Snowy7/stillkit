@@ -29,7 +29,7 @@ pub(crate) fn stops(text: &mut Text, line: &str, style: &TextStyle) -> Vec<f32> 
         });
         at += c.len_utf16() as u32;
     }
-    out.push(width);
+    out.push(if crate::el::rich::rtl(line) == Some(true) { 0.0 } else { width });
     out
 }
 

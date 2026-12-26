@@ -240,6 +240,8 @@ struct Track {
     /// 1 shown, 0 away.
     presence: Prop<1>,
     transition: Option<Transition>,
+    /// The spot on its box its presence scales about ([`Animator::grow_from`]).
+    origin: (f32, f32),
     open: Spring,
     leaving: bool,
 }
@@ -268,6 +270,7 @@ impl Track {
             transform: target.transform.as_deref().map(|v|Box::new(Prop::at(*v))),
             presence: Prop::at([1.0]),
             transition: target.transition,
+            origin: (0.5, 0.5),
             open: target.open,
             leaving: false,
         }
@@ -403,6 +406,14 @@ impl Animator {
                 track.presence.set([1.0], Some(track.presence_spring(reduced)), t);
             }
             self.tracks.insert(l.id, track);
+        }
+    }
+
+    /// Element `id` comes and goes about this spot on its box (fractions of it): a menu grows
+    /// out of the pointer, not of its own middle.
+    pub fn grow_from(&mut self, id: u64, origin: (f32, f32)) {
+        if let Some(track) = self.tracks.get_mut(&id) {
+            track.origin = origin;
         }
     }
 
@@ -607,7 +618,8 @@ impl Animator {
             return (parent, fade);
         }
         let k = (1.0 + (tr.scale - 1.0) * away).max(0.0);
-        let c = local.center();
+        let (ox, oy) = track.origin;
+        let c = Point::new(local.left + local.width() * ox, local.top + local.height() * oy);
         let own = Xf {
             s: k,
             x: c.x * (1.0 - k) + tr.slide.0 * away,

@@ -104,7 +104,7 @@ fn overlays_open_on_their_side_and_flip_or_shift_to_stay_inside() {
     rt.right_click(100.0, 100.0);
     rt.frame(Duration::ZERO);
     let m = rt.find("menu").unwrap();
-    assert!(m.right <= 440.0, "a press outside a menu only closes it: {m:?}");
+    assert_eq!((m.left, m.top), (100.0, 100.0), "asked for elsewhere, it opens there");
 }
 
 #[test]
@@ -358,6 +358,81 @@ fn a_menu_over_a_window_of_the_hosts_gets_one_of_its_own() {
     };
     assert_eq!(opened(0.0), 1, "over it");
     assert_eq!(opened(190.0), 0, "above it");
+}
+
+/// A page that declares its own overlays: a context menu at a point, and a list that hangs from
+/// a button inside it.
+#[derive(Default)]
+struct Page {
+    menu: Option<(f32, f32)>,
+    list: bool,
+}
+
+fn page(s: &Page) -> El<Page> {
+    let menu = s.menu.map(|(x, y)| {
+        stillkit::el::menu(el().key("menu").w(100.0).h(80.0)).at(x, y).on_dismiss(|s: &mut Page| s.menu = None)
+    });
+    let list = popover(el().key("list").w(100.0).h(80.0)).anchor("open").open(s.list).on_dismiss(|s: &mut Page| s.list = false);
+    col()
+        .w_full()
+        .h_full()
+        .on_context_menu(|s: &mut Page, x, y| s.menu = Some((x, y)))
+        .overlay(menu)
+        .overlay(list)
+        .child(el().key("open").w(60.0).h(20.0).on_press(|s: &mut Page| s.list = !s.list))
+}
+
+#[test]
+fn a_press_anywhere_on_the_page_that_declares_a_menu_closes_it() {
+    let mut rt = Runtime::new(Page::default(), page, theme(), (400, 300), 1.0).unwrap();
+    let press = |rt: &mut Runtime<Page>, x: f32, y: f32| {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(Duration::ZERO);
+    };
+    rt.frame(Duration::ZERO);
+    rt.right_click(200.0, 100.0);
+    rt.frame(Duration::ZERO);
+    assert_eq!(rt.find("menu").map(|r| (r.left, r.top)), Some((200.0, 100.0)));
+    press(&mut rt, 250.0, 130.0);
+    assert!(rt.state().menu.is_some(), "on the menu itself");
+    press(&mut rt, 20.0, 280.0);
+    assert!(rt.state().menu.is_none(), "beside it");
+
+    press(&mut rt, 30.0, 10.0);
+    assert!(rt.state().list);
+    press(&mut rt, 30.0, 10.0);
+    assert!(!rt.state().list, "its button closes it, and doesn't open it again");
+    press(&mut rt, 30.0, 10.0);
+    press(&mut rt, 300.0, 250.0);
+    assert!(!rt.state().list, "beside it");
+}
+
+#[test]
+fn a_context_menu_opens_beside_the_pointer_and_grows_from_there() {
+    let opened = |at: (f32, f32), screen: Option<Rect>| {
+        let mut rt = Runtime::new(Page::default(), page, theme(), (400, 300), 1.0).unwrap();
+        rt.set_screen(screen);
+        rt.frame(Duration::ZERO);
+        rt.right_click(at.0, at.1);
+        rt.frame(Duration::ZERO);
+        let first = rt.presented("menu").unwrap().rect;
+        settle(&mut rt);
+        (first, rt.find("menu").unwrap(), rt.popups().len())
+    };
+    let screen = Some(Rect::new(-300.0, -300.0, 1200.0, 900.0));
+    // Near the window's corner the screen still has room: down and to the right, over the edge.
+    let (first, menu, popups) = opened((380.0, 280.0), screen);
+    assert_eq!((menu.left, menu.top, popups), (380.0, 280.0, 1));
+    assert_eq!((first.left, first.top), (380.0, 280.0), "its corner stays at the pointer: {first:?}");
+    assert!(first.right < menu.right, "it grows: {first:?}");
+    // Near the screen's own corner it turns round, and grows from that corner.
+    let (first, menu, _) = opened((380.0, 280.0), Some(Rect::new(-300.0, -300.0, 720.0, 600.0)));
+    assert_eq!((menu.right, menu.bottom), (380.0, 280.0));
+    assert_eq!((first.right, first.bottom), (380.0, 280.0), "{first:?}");
+    // On another screen than the window's middle: kept in the window, never sent to the first.
+    let (_, menu, popups) = opened((380.0, 280.0), Some(Rect::new(-300.0, -300.0, 500.0, 900.0)));
+    assert_eq!((menu.right, popups), (380.0, 0));
 }
 
 #[test]

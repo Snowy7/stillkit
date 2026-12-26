@@ -419,12 +419,12 @@ pub(crate) fn layout(text: &mut Text, words: &Words, runs: &[Run], width: f32) -
 }
 
 /// Whether some of `text` reads right to left.
-fn reads_left(text: &str) -> bool {
+pub(crate) fn reads_left(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(|c| rtl(c.encode_utf8(&mut [0; 4])) == Some(true))
 }
 
 /// The direction of a text's first letter that has one, right to left being `true`.
-fn rtl(text: &str) -> Option<bool> {
+pub(crate) fn rtl(text: &str) -> Option<bool> {
     text.chars().find_map(|c| match c {
         '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' => None,
         '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}'
