@@ -3,7 +3,7 @@ use crate::{Change, Icon, IconButton, LABEL, SECONDARY};
 use std::sync::Arc;
 use stillkit::TextRole;
 use stillkit::el::{
-    self, Align, El, Handled, KeyCode, Paint, Transition, col, icon, row, text, token,
+    self, Align, El, Handled, KeyCode, Len, Paint, Transition, col, icon, row, text, token,
 };
 type Input<S> = Arc<dyn Fn(&mut S, &str)>;
 /// A labelled editor. Supply a stable key and rebuild its value from `on_input`.
@@ -174,6 +174,7 @@ impl<S: 'static> TextField<S> {
             .pad_y(token::ITEM)
             .grow(1.)
             .radius(radius)
+            .focus_ring(false)
             .motion(token::MOTION_INTERACTIVE);
         if self.secure && !self.revealed {
             editor = editor.secure();
@@ -206,7 +207,13 @@ impl<S: 'static> TextField<S> {
                 Handled::No // Runtime also blurs on Escape.
             });
         }
-        let mut well = row().align(Align::Center).fill(token::WELL).radius(radius);
+        // The whole well shows the focus, with its glyph and buttons, not the text in it alone.
+        let mut well = row()
+            .align(Align::Center)
+            .fill(token::WELL)
+            .radius(radius)
+            .motion(token::MOTION_INTERACTIVE)
+            .focus_within(|el| el.border(Len::Theme(|t| t.focus_ring.width), token::ACCENT));
         if let Some(glyph) = self.glyph {
             well = well
                 .pad_x(10.)
