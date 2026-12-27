@@ -334,7 +334,7 @@ impl Backdrop for SystemBackdrop {
         }
     }
     fn available(&self) -> bool {
-        supported() && transparency() && self.usable()
+        windows_11() && transparency() && self.usable()
     }
 
     fn open(&self, client: HWND, shape: Shape, radius: f32, material: &GlassMaterial) -> bool {
@@ -528,7 +528,7 @@ fn directly_under(window: HWND, client: HWND) -> bool {
 }
 
 /// Windows 11 (build 22000): host backdrop brushes for Win32 windows and rounded rectangle clips.
-fn supported() -> bool {
+pub(super) fn windows_11() -> bool {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
         let mut text = [0u16; 16];

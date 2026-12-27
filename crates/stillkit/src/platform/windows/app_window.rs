@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, GetClientRect, HCURSOR,
-    HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG,
+    HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS, IDC_CROSS, IDC_NO, IsZoomed,
     LR_DEFAULTCOLOR, LoadCursorW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassExW,
     SC_MINIMIZE, SM_CXPADDEDBORDER, SM_CYFRAME, SW_MAXIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED,
@@ -44,6 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongW, GetWindowPlacement, HWND_TOP, SWP_NOOWNERZORDER, SetWindowLongW,
     SetWindowPlacement, WINDOWPLACEMENT, GetWindowRect,
     WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
@@ -119,8 +120,8 @@ pub(crate) struct AppShared {
     background: Cell<Rgba>,
     /// Inside Windows' modal size/move loop.
     sizing: Cell<bool>,
-    /// The caption button pressed (an `HT*` code), until it's released.
-    pressed: Cell<u32>,
+    /// The caption button pressed, until it's released.
+    pressed: Cell<Option<Chrome>>,
     square: Cell<Option<bool>>,
     /// Where the window was before full screen, while it is full screen.
     windowed: Cell<Option<WINDOWPLACEMENT>>,
@@ -142,7 +143,7 @@ impl AppShared {
             resting: Cell::new(false),
             background: Cell::new(Rgba::new(0.04, 0.04, 0.04, 1.0)),
             sizing: Cell::new(false),
-            pressed: Cell::new(0),
+            pressed: Cell::new(None),
             square: Cell::new(None),
             windowed: Cell::new(None),
         }
@@ -300,6 +301,12 @@ fn sync_corners(app: &AppShared, hwnd: HWND) -> bool {
     true
 }
 
+/// The point of a client mouse message.
+fn local_point(lparam: LPARAM) -> Point {
+    Point::new(f32::from(lparam.0 as i16), f32::from((lparam.0 >> 16) as i16))
+}
+
+/// The client point of a message that carries a screen point.
 fn client_point(hwnd: HWND, lparam: LPARAM) -> Point {
     let mut p = POINT {
         x: i32::from(lparam.0 as i16),
@@ -346,14 +353,45 @@ fn hit_test(app: &AppShared, hwnd: HWND, p: Point) -> u32 {
             continue;
         }
         return match kind {
-            Chrome::Minimize => HTMINBUTTON,
-            Chrome::Maximize => HTMAXBUTTON,
-            Chrome::Close => HTCLOSE,
+            // Named to Windows only for its snap layouts: over a caption button it knows of, it
+            // shows its own old yellow tooltip.
+            Chrome::Maximize if super::system_backdrop::windows_11() => HTMAXBUTTON,
+            Chrome::Minimize | Chrome::Maximize | Chrome::Close => HTCLIENT,
             Chrome::Caption if app.hits.borrow().iter().any(|h| h.contains(p)) => HTCLIENT,
             Chrome::Caption => HTCAPTION,
         };
     }
     HTCLIENT
+}
+
+/// The caption button at a client point.
+fn caption_button(app: &AppShared, p: Point) -> Option<Chrome> {
+    let chrome = app.chrome.borrow();
+    chrome.iter().rev().find(|(rect, _)| rect.contains(p)).map(|c| c.1).filter(|c| *c != Chrome::Caption)
+}
+
+/// The button went up over `now`: runs it where it also went down. False: it hadn't.
+fn release(id: SurfaceId, app: &AppShared, hwnd: HWND, now: Option<Chrome>) -> bool {
+    let Some(was) = app.pressed.take() else {
+        return false;
+    };
+    if now == Some(was) {
+        match was {
+            // SAFETY: a standard command to our own window.
+            Chrome::Minimize => unsafe {
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_MINIMIZE as usize),
+                    LPARAM(0),
+                );
+            },
+            Chrome::Maximize => toggle_maximize(hwnd),
+            Chrome::Close => push(id, Event::Close),
+            Chrome::Caption => {}
+        }
+    }
+    true
 }
 
 /// The app window's own messages. `None` passes the message on to the shared handling.
@@ -421,31 +459,24 @@ pub(crate) fn message(
             push(id, Event::Leave);
             None
         }
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
-            if matches!(wparam.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) =>
-        {
-            // Never to DefWindowProc: it would draw the classic buttons.
-            app.pressed.set(wparam.0 as u32);
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam.0 as u32 == HTMAXBUTTON => {
+            // Never to DefWindowProc: it would draw the classic button.
+            app.pressed.set(Some(Chrome::Maximize));
             Some(LRESULT(0))
         }
-        WM_NCLBUTTONUP if matches!(wparam.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) => {
-            let code = wparam.0 as u32;
-            if app.pressed.replace(0) == code {
-                match code {
-                    // SAFETY: standard commands to our own window.
-                    HTMINBUTTON => unsafe {
-                        let _ = PostMessageW(
-                            Some(hwnd),
-                            WM_SYSCOMMAND,
-                            WPARAM(SC_MINIMIZE as usize),
-                            LPARAM(0),
-                        );
-                    },
-                    HTMAXBUTTON => toggle_maximize(hwnd),
-                    _ => push(id, Event::Close),
-                }
-            }
+        WM_NCLBUTTONUP if wparam.0 as u32 == HTMAXBUTTON => {
+            release(id, app, hwnd, Some(Chrome::Maximize));
             Some(LRESULT(0))
+        }
+        // The other buttons work whatever the app has open: they are the window's.
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let button = caption_button(app, local_point(lparam));
+            app.pressed.set(button);
+            button.map(|_| LRESULT(0))
+        }
+        WM_LBUTTONUP => {
+            let now = caption_button(app, local_point(lparam));
+            release(id, app, hwnd, now).then_some(LRESULT(0))
         }
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT if app.resting.get() => {
