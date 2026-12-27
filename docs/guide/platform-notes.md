@@ -78,7 +78,7 @@ installer or desktop file. Windows uses a session-local named mutex and a hidden
 WM_COPYDATA endpoint; Linux uses a D-Bus name. Forwarding is bounded to 64 KiB and
 five seconds. Native argument encodings are preserved. Drop releases ownership.
 
-Linux `dialog::pick_folder`, `pick_files` and `save_file` use the XDG FileChooser
+Linux `dialog::pick_folder`, `pick_files`, `pick_files_of` and `save_file` use the XDG FileChooser
 portal on demand. The call waits on a private bus fd (no worker or polling thread),
 with a two-minute consent limit. Cancellation or an unavailable portal returns no
 paths, consistent with the existing picker API. Local file URIs preserve raw Unix

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertStyle, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSArray, NSString, NSURL};
 
 use crate::dialog::Request;
 
@@ -32,7 +32,15 @@ pub(crate) fn pick(title: &str, start: Option<&Path>, request: Request<'_>) -> V
     panel.setCanChooseDirectories(folder);
     panel.setCanChooseFiles(!folder);
     panel.setCanCreateDirectories(folder);
-    panel.setAllowsMultipleSelection(matches!(request, Request::Files { multiple: true }));
+    panel.setAllowsMultipleSelection(matches!(request, Request::Files { multiple: true, .. }));
+    if let Request::Files { kinds: kinds @ [_, ..], .. } = request
+        && kinds.iter().all(|kind| !kind.endings.is_empty())
+    {
+        let endings: Vec<_> = kinds.iter().flat_map(|kind| kind.endings).map(|ending| NSString::from_str(ending)).collect();
+        // Its successor needs a crate of its own for the types.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&endings)));
+    }
     panel.setTitle(Some(&NSString::from_str(title)));
     panel.setMessage(Some(&NSString::from_str(title)));
     panel.setDirectoryURL(start.as_deref());

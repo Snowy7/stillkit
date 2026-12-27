@@ -15,13 +15,22 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::current::dialog as native;
 
+/// One kind of files a picker offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kind<'a> {
+    /// What it is called: "Pictures".
+    pub name: &'a str,
+    /// Its endings without the dot, none for every file.
+    pub endings: &'a [&'a str],
+}
+
 /// What a picker asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Request<'a> {
     /// One folder.
     Folder,
-    /// Existing files; several when `multiple`.
-    Files { multiple: bool },
+    /// Existing files; several when `multiple`, and of `kinds` when there are any.
+    Files { multiple: bool, kinds: &'a [Kind<'a>] },
     /// A new or existing file to write, suggesting `name`.
     Save { name: &'a str },
 }
@@ -35,7 +44,13 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
 
 /// Asks for existing files (several when `multiple`). Empty when cancelled.
 pub fn pick_files(title: &str, start: Option<&Path>, multiple: bool) -> Vec<PathBuf> {
-    native::pick(title, start, Request::Files { multiple })
+    pick_files_of(title, start, multiple, &[])
+}
+
+/// As [`pick_files`], showing only files of the first of `kinds`; the others are a click away.
+/// macOS shows all the kinds at once.
+pub fn pick_files_of(title: &str, start: Option<&Path>, multiple: bool, kinds: &[Kind<'_>]) -> Vec<PathBuf> {
+    native::pick(title, start, Request::Files { multiple, kinds })
 }
 
 /// Asks where to save, suggesting `name` in `start`. `None` when cancelled.
