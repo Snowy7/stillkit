@@ -41,7 +41,9 @@ impl Default for TextQuality {
 }
 
 /// A premultiplied BGRA image, top-down, `width * 4` bytes per row.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Eq` matters: with it, two `Arc`s of one image are equal without a look at its pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     /// Width in device pixels.
     pub width: u32,

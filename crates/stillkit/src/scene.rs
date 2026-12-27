@@ -635,16 +635,34 @@ pub(crate) fn damaged(old: &[Op], new: &[Op]) -> Vec<Rect> {
     regions
 }
 
+/// Whether two ops draw the same. Groups that share their ops are, without a look inside.
+fn same(a: &Op, b: &Op) -> bool {
+    match (a, b) {
+        (Op::Clipped { rect: a, ops: before }, Op::Clipped { rect: b, ops: after }) if Arc::ptr_eq(before, after) => a == b,
+        (Op::RoundedClipped { rect: a, radius: was, ops: before }, Op::RoundedClipped { rect: b, radius: is, ops: after })
+            if Arc::ptr_eq(before, after) =>
+        {
+            a == b && was == is
+        }
+        (Op::Transformed { transform: a, ops: before }, Op::Transformed { transform: b, ops: after })
+            if Arc::ptr_eq(before, after) =>
+        {
+            a == b
+        }
+        _ => a == b,
+    }
+}
+
 /// The changed middle of two op lists: their equal start and end trimmed, so an op inserted
 /// or removed damages only what actually changed, not every op after it.
 fn changed_span<'a>(old: &'a [Op], new: &'a [Op]) -> (&'a [Op], &'a [Op]) {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
     let (old, new) = (&old[prefix..], &new[prefix..]);
     let suffix = old
         .iter()
         .rev()
         .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
+        .take_while(|(a, b)| same(a, b))
         .count();
     (&old[..old.len() - suffix], &new[..new.len() - suffix])
 }
@@ -665,7 +683,7 @@ fn collect_damage(old: &[Op], new: &[Op], clip: Option<Rect>, out: &mut Vec<Rect
     let (mut i, mut j) = (0, 0);
     while i < old.len() || j < new.len() {
         match (old.get(i), new.get(j)) {
-            (Some(a), Some(b)) if a == b => {
+            (Some(a), Some(b)) if same(a, b) => {
                 i += 1;
                 j += 1;
             }
@@ -713,8 +731,8 @@ fn collect_damage(old: &[Op], new: &[Op], clip: Option<Rect>, out: &mut Vec<Rect
                 // never skips a clip boundary: ops past a moved Clip/Unclip draw under another
                 // clip even when they are equal, and Unclip has no bounds to damage.
                 let clean = |run: &[Op]| !run.iter().any(is_clip_boundary);
-                let inserted = (1..=RESYNC).find(|&k| new.get(j + k) == Some(a) && clean(&new[j..j + k]));
-                let removed = (1..=RESYNC).find(|&k| old.get(i + k) == Some(b) && clean(&old[i..i + k]));
+                let inserted = (1..=RESYNC).find(|&k| new.get(j + k).is_some_and(|op| same(op, a)) && clean(&new[j..j + k]));
+                let removed = (1..=RESYNC).find(|&k| old.get(i + k).is_some_and(|op| same(op, b)) && clean(&old[i..i + k]));
                 if inserted.is_none() && removed.is_none() && (is_clip_boundary(a) || is_clip_boundary(b)) {
                     // A clip boundary changed: everything after it may draw under a new clip.
                     old[i..].iter().chain(&new[j..]).for_each(|op| push(out, clip, op.bounds()));
